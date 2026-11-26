@@ -350,6 +350,50 @@ registerResource(
     client.getSession(sessionId, { ...options, projectId })
 )
 registerResource(
+  'execute_notebook',
+  'research',
+  'Execute bounded Python or R code in the current writable Notebook kernel. The requestId is durable and idempotent: save it before calling, and query get_notebook_run after a timeout or disconnect. Imported read-only Sessions must be Forked first; this call never accepts a working directory or trusted provenance from the caller.',
+  {
+    requestId,
+    projectId,
+    sessionId,
+    branchId: id('Currently active Message Branch ID.').max(512),
+    language: z.enum(['python', 'r']),
+    code: z
+      .string()
+      .min(1)
+      .max(4 * 1024 * 1024),
+    environment: id('Optional named Notebook environment.').max(512).optional(),
+    timeoutMs: z
+      .number()
+      .int()
+      .positive()
+      .max(30 * 60 * 1_000 + 15_000)
+      .optional(),
+    helperModules: z.array(id('Registered helper module ID.').max(512)).max(64).optional()
+  },
+  { ...write, idempotentHint: true },
+  (client, { requestId, ...input }, options) => client.executeNotebook(requestId, input, options),
+  undefined,
+  { serviceCapability: 'notebook-execution' }
+)
+registerResource(
+  'get_notebook_run',
+  'research',
+  'Read the durable result of an execute_notebook request by its original requestId. Use the same Project, Session and active Message Branch; do not submit a replacement when the result is pending or uncertain.',
+  {
+    requestId,
+    projectId,
+    sessionId,
+    branchId: id('Currently active Message Branch ID.').max(512)
+  },
+  read,
+  (client, { requestId, projectId, sessionId, branchId }, options) =>
+    client.getNotebookRun(requestId, { projectId, sessionId, branchId }, options),
+  undefined,
+  { serviceCapability: 'notebook-execution' }
+)
+registerResource(
   'list_session_branches',
   'research',
   'List the Frames and branches of a Session, including the active selection and current revision. Does not change the selection.',

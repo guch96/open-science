@@ -357,6 +357,23 @@ export type NotebookEnvironmentOperation = NotebookEnvironmentOperationTarget & 
   reason?: 'notebook_setup_failed' | 'notebook_environment_recovery_required'
 }
 
+export type NotebookExecutionReceipt = {
+  runId: string
+  executionType: 'python-notebook-run' | 'r-notebook-run'
+  projectId: string
+  sessionId: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'timeout' | 'interrupted' | 'cancelled'
+  acceptedAt: number
+  lifecycleScope: 'app-process'
+  submissionIdentity: string
+}
+
+export type NotebookRunResult = {
+  receipt: NotebookExecutionReceipt
+  run: Record<string, unknown>
+  followUpDelivery?: 'pending' | 'suppressed' | 'committed'
+}
+
 export type DoctorReport = {
   ready: boolean
   checks: {
@@ -1027,6 +1044,25 @@ export class OpenScienceClient {
     input: NotebookRuntimeSelection,
     options?: RequestOptions
   ): Promise<NotebookRuntime>
+  executeNotebook(
+    requestId: string,
+    input: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      code: string
+      language: 'python' | 'r'
+      environment?: string
+      timeoutMs?: number
+      helperModules?: string[]
+    },
+    options?: RequestOptions
+  ): Promise<NotebookExecutionReceipt>
+  getNotebookRun(
+    requestId: string,
+    scope: { projectId: string; sessionId: string; branchId: string },
+    options?: RequestOptions
+  ): Promise<NotebookRunResult>
   startNotebookEnvironmentOperation(
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions
