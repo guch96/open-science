@@ -60,6 +60,20 @@ const content = (
   call: Awaited<ReturnType<Client['callTool']>>
 ): { result?: unknown; error?: unknown } => call.structuredContent ?? {}
 
+async function expectPackageGuide(path: string, bytes: Buffer): Promise<void> {
+  expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0x1f, 0x8b, 8]))
+  expect(bytes[3] & 0x10).toBe(0x10)
+  expect(bytes.toString('latin1', 10, bytes.indexOf(0, 10))).toBe(
+    'AIPOCH Open-Science session package.'
+  )
+  const docs = `${path}-docs`
+  await mkdir(docs)
+  await extractTar({ cwd: docs, file: path }, ['README.md'])
+  expect(await readFile(join(docs, 'README.md'), 'utf8')).toContain(
+    'https://github.com/aipoch/open-science#open-a-science-package-with-an-agent'
+  )
+}
+
 const report = '# Published research\n\nMean: 14.\n'
 type ExportReviewDecision = Extract<PackageOperationRequest, { action: 'respond-export-review' }>
 
@@ -1066,6 +1080,7 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
       destinationPath: string
     ): Promise<string> => {
       const bytes = await readFile(destinationPath)
+      await expectPackageGuide(destinationPath, bytes)
       expect(output).toMatchObject({
         result: {
           ...source,
@@ -1150,6 +1165,38 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
       result: { operationId: cliId, completionStatus: 'unconfirmed', retryable: false }
     })
   })
+})
+
+it('forwards a legacy package with the official guide and a verified archive', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli, service }) => {
+      const sourcePath = join(root, 'legacy.science')
+      const original = await readFile(artifactPackage)
+      expect(original[3] & 0x10).toBe(0)
+      await writeFile(sourcePath, original)
+      const imported = await sdk.callTool({ name: 'import_session', arguments: { sourcePath } })
+      expect(imported.isError, JSON.stringify(content(imported))).not.toBe(true)
+      const result = content(imported).result as {
+        session: { projectId: string; sessionId: string; readOnly: boolean }
+      }
+      expect(result.session.readOnly).toBe(true)
+      const { projectId, sessionId } = result.session
+      const destinationPath = join(root, 'forwarded.science')
+      const forwarded = JSON.parse(
+        (await callCli('export_session', { projectId, sessionId, destinationPath })).stdout
+      )
+      expect(forwarded.result).toMatchObject({
+        completionStatus: 'completed',
+        delivery: { status: 'verified' }
+      })
+      await expectPackageGuide(destinationPath, await readFile(destinationPath))
+      await expect(service.inspect(destinationPath)).resolves.toMatchObject({
+        title: 'Artifact research',
+        projectName: 'Artifact research'
+      })
+    },
+    { seedSource: false }
+  )
 })
 
 it('recovers a published package after dropping the admission response without repeating the export', async () => {
