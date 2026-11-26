@@ -67,6 +67,35 @@ it.each([
   }
 )
 
+it('does not report automatic package import readiness for an unknown MCP version', async () => {
+  const { client } = await groupedHarness(vi.fn(), 'core', { version: 'unknown' })
+  const result = await client.callTool({
+    name: 'check_session_import',
+    arguments: { sourcePath: join(process.cwd(), 'research.science') }
+  })
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    result: { automaticImportReady: false, version: null, reason: 'version_unknown' }
+  })
+})
+
+it('keeps the package import check in Core and rejects caller-supplied version overrides', async () => {
+  const { client: core } = await groupedHarness(vi.fn(), 'core', { version: '1.3.5' })
+  const { client: research } = await groupedHarness(vi.fn(), 'research')
+  const { client: literature } = await groupedHarness(vi.fn(), 'literature')
+  for (const client of [research, literature]) {
+    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain(
+      'check_session_import'
+    )
+  }
+  const result = await core.callTool({
+    name: 'check_session_import',
+    arguments: { sourcePath: join(process.cwd(), 'research.science'), version: '1.3.6' }
+  })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+})
+
 it('blocks Research calls before service work when Core is not registered', async () => {
   const connect = vi.fn()
   const { client } = await groupedHarness(connect, 'research')

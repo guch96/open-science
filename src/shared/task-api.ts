@@ -430,6 +430,8 @@ export type TaskApiErrorCode =
   | 'project_not_found'
   | 'project_conflict'
   | 'session_not_found'
+  | 'session_branch_not_found'
+  | 'session_history_cursor_stale'
   | 'session_busy'
   | 'session_revision_conflict'
   | 'invalid_configuration'
