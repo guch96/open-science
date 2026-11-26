@@ -153,6 +153,18 @@ const addCapability = (
 const registerResource = (...definition) => addCapability({ cli: true, mcp: true }, ...definition)
 const historyScope = { projectId: projectId.max(512), sessionId: sessionId.max(512) }
 const historyCursor = z.string().min(1).max(2048)
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: id('Session ID.') })
+])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(id('Session ID.')).max(1000).optional()
+  })
+  .optional()
 
 registerResource(
   'list_runtimes',
@@ -177,6 +189,35 @@ registerResource(
   read,
   (client, { includeArchived }, options) =>
     client.listProjects({ ...options, ...(includeArchived === true ? { includeArchived } : {}) })
+)
+registerResource(
+  'list_project_files',
+  'research',
+  'List uploaded files and published Artifacts in one Project. Use the returned sourceFileId and sourceVersionId for an exact read; this does not accept filesystem paths.',
+  {
+    projectId,
+    collection: projectFileCollection.default({ kind: 'all' }),
+    search: projectFileSearch,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listProjectFiles(args, options)
+)
+registerResource(
+  'read_project_file',
+  'research',
+  'Read a bounded range of one exact Project file version identified by Project, source, sourceFileId and sourceVersionId. Never supply a local path or rely on the latest version.',
+  {
+    projectId,
+    source: projectFileSource,
+    sourceFileId: id('Logical file ID returned by list_project_files.'),
+    sourceVersionId: id('Exact file Version ID returned by list_project_files or a prior read.'),
+    offset: z.number().int().nonnegative().optional(),
+    limit: z.number().int().min(1).max(524288).default(524288)
+  },
+  read,
+  (client, args, options) => client.readProjectFile(args, options)
 )
 registerResource(
   'create_project',
@@ -380,6 +421,35 @@ registerResource(
   (client, args, options) => client.listSessionHistory(args, options),
   undefined,
   { serviceCapability: 'session-history' }
+)
+registerResource(
+  'list_notebook_runs',
+  'research',
+  'List a bounded page of Notebook Run metadata for one Session branch. Reading history never starts a kernel and does not return code or output payloads.',
+  {
+    ...historyScope,
+    branchId: id('Message branch ID returned by list_session_branches.').max(512),
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listNotebookRuns(args, options),
+  undefined,
+  { serviceCapability: 'notebook-history' }
+)
+registerResource(
+  'get_notebook_run',
+  'research',
+  'Read one bounded historical Notebook Run by ID. Code and text are capped; image payloads are represented as deferred output references and no kernel is started.',
+  {
+    ...historyScope,
+    branchId: id('Message branch ID returned by list_session_branches.').max(512),
+    runId: id('Notebook Run ID returned by list_notebook_runs.').max(512)
+  },
+  read,
+  (client, args, options) => client.getNotebookRun(args, options),
+  undefined,
+  { serviceCapability: 'notebook-history' }
 )
 registerResource(
   'switch_session_branch',

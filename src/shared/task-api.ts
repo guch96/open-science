@@ -1,6 +1,7 @@
 import type { ProvisionPhase } from '@aipoch/environment/contracts'
 import type { ArtifactFile } from './artifacts'
-import type { NotebookLanguage } from './notebook-language-contract'
+import type { NotebookKernelKind, NotebookLanguage, NotebookRunRecord } from './notebook'
+import type { ReplayRunIndex } from './replay'
 import type { PermissionProfileId } from './permission-profiles'
 import type { CreateProjectRequest, Project, UpdateProjectRequest } from './projects'
 import type { ReviewLifecycle, ReviewOutcome, ReviewRunNotStartedReason } from './reviewer'
@@ -82,6 +83,65 @@ export type TaskNotebookRuntime = TaskNotebookRuntimeSelection & {
   enabled: boolean
   detail?: string
 }
+
+export type TaskNotebookRunListItem = Pick<
+  ReplayRunIndex,
+  | 'runId'
+  | 'cellId'
+  | 'source'
+  | 'kernelKind'
+  | 'status'
+  | 'startedAt'
+  | 'endedAt'
+  | 'rootFrameId'
+  | 'agentFrameId'
+  | 'messageBranchId'
+  | 'runtimeSegmentId'
+  | 'promptMessageId'
+  | 'truncated'
+  | 'scriptCharacters'
+  | 'detailBytes'
+  | 'environmentUnavailable'
+  | 'hasOutput'
+>
+
+export type TaskNotebookRunPage = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  items: TaskNotebookRunListItem[]
+  nextCursor?: string
+}>
+
+export type TaskNotebookOutputReference = Readonly<{
+  index: number
+  type: NotebookRunRecord['outputs'][number]['type']
+  mimeTypes?: string[]
+  deferredImageTypes?: string[]
+  truncated?: boolean
+}>
+
+export type TaskNotebookRunDetail = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  cellId: string
+  source: 'agent' | 'user'
+  kernelKind: NotebookKernelKind
+  status: NotebookRunRecord['status']
+  startedAt: number
+  endedAt?: number
+  script: string
+  scriptTruncated: boolean
+  stdout: string
+  stderr: string
+  traceback: string
+  outputReferences: TaskNotebookOutputReference[]
+  textTruncated: boolean
+  outputTruncated: boolean
+  truncated?: boolean
+}>
 
 export type TaskNotebookEnvironmentRequest = TaskNotebookEnvironmentTarget &
   Readonly<{ action: 'prepare' | 'repair' }>
@@ -415,6 +475,7 @@ export type AcquiredTaskArtifact = {
 }
 
 export type TaskApiErrorCode =
+  | 'unsupported_capability'
   | 'notebook_setup_failed'
   | 'notebook_runtime_unavailable'
   | 'notebook_continuation_expired'
@@ -436,6 +497,9 @@ export type TaskApiErrorCode =
   | 'session_branch_not_found'
   | 'session_branch_conflict'
   | 'session_history_cursor_stale'
+  | 'notebook_run_cursor_stale'
+  | 'notebook_run_not_found'
+  | 'unsupported_capability'
   | 'session_busy'
   | 'session_revision_conflict'
   | 'invalid_configuration'

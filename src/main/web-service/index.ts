@@ -99,7 +99,7 @@ const createWebServiceController = (
     taskAgent: TaskAgentPort
     taskNotebook?: Pick<
       NotebookRuntimeService,
-      'inspectTaskExecution' | 'executeBackground' | 'getBackgroundRun'
+      'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
     >
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes

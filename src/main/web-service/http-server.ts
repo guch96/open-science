@@ -59,6 +59,7 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { ListProjectFilesRequest, ReadProjectFileRequest } from '../../shared/project-files'
 import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
@@ -229,7 +230,11 @@ type WebServerOptions = {
         | 'getSessionConfiguration'
         | 'listSessionBranches'
         | 'listSessionHistory'
+        | 'listProjectFiles'
+        | 'readProjectFile'
         | 'switchSessionBranch'
+        | 'listNotebookRuns'
+        | 'getNotebookRun'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -1466,6 +1471,54 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const projectFilesMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files$/)
+      if (projectFilesMatch && request.method === 'GET' && tasks.listProjectFiles) {
+        const projectId = decodeURIComponent(projectFilesMatch[1])
+        const collectionKind = url.searchParams.get('collection') ?? 'all'
+        const sessionId = url.searchParams.get('sessionId') ?? undefined
+        const collection =
+          collectionKind === 'all'
+            ? { kind: 'all' as const }
+            : collectionKind === 'uploads'
+              ? { kind: 'uploads' as const }
+              : collectionKind === 'sessionArtifacts' && sessionId
+                ? { kind: 'sessionArtifacts' as const, sessionId }
+                : ({ kind: collectionKind } as ListProjectFilesRequest['collection'])
+        const limitValue = url.searchParams.get('limit')
+        const limit =
+          limitValue === null ? 20 : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+        const cursor = url.searchParams.get('cursor') ?? undefined
+        const filenameContains = url.searchParams.get('filenameContains') ?? undefined
+        const search = filenameContains === undefined ? undefined : { filenameContains }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            projectId,
+            collection,
+            ...(search ? { search } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit
+          } satisfies ListProjectFilesRequest)
+        })
+        return true
+      }
+      const projectFileReadMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files\/read$/)
+      if (projectFileReadMatch && request.method === 'POST' && tasks.readProjectFile) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<ReadProjectFileRequest, 'projectId'>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.readProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileReadMatch[1])
+          } satisfies ReadProjectFileRequest)
+        })
+        return true
+      }
       const projectMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)$/)
       if (projectMatch && request.method === 'PATCH') {
         const body = (await readJsonBody(
@@ -1844,6 +1897,54 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const notebookRunsMatch = url.pathname.match(
+        /^\/api\/v1\/sessions\/([^/]+)\/notebook-runs(?:\/([^/]+))?$/
+      )
+      if (notebookRunsMatch && request.method === 'GET') {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook history requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const sessionId = decodeURIComponent(notebookRunsMatch[1])
+        const projectId = url.searchParams.get('projectId')
+        const branchId = url.searchParams.get('branchId')
+        if (!projectId || !branchId)
+          throw new TaskApiError('invalid_request', 'Project and branch are required.')
+        if (notebookRunsMatch[2]) {
+          if (!tasks.getNotebookRun) return false
+          reply(200, {
+            data: await tasks.getNotebookRun({
+              projectId,
+              sessionId,
+              branchId,
+              runId: decodeURIComponent(notebookRunsMatch[2])
+            })
+          })
+        } else {
+          if (!tasks.listNotebookRuns) return false
+          const limitValue = url.searchParams.get('limit')
+          const limit =
+            limitValue === null ? undefined : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+          reply(200, {
+            data: await tasks.listNotebookRuns({
+              projectId,
+              sessionId,
+              branchId,
+              ...(url.searchParams.get('cursor')
+                ? { cursor: url.searchParams.get('cursor')! }
+                : {}),
+              ...(limit === undefined ? {} : { limit })
+            })
+          })
+        }
+        return true
+      }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
       if (sessionArtifactsMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
@@ -2211,6 +2312,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   options.tasks.listSessionBranches &&
                   options.tasks.listSessionHistory
                     ? ['session-history']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listNotebookRuns &&
+                  options.tasks.getNotebookRun
+                    ? ['notebook-history']
                     : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']

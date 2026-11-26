@@ -565,6 +565,43 @@ export type Project = {
   updatedAt: number
 }
 
+export type ProjectFileSource = 'artifact' | 'upload'
+export type ProjectFileItem = {
+  id: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  checksum?: string
+  projectId: string
+  sessionId: string
+  name: string
+  path: string
+  mimeType?: string
+  size: number
+  sortAtMs: number
+}
+export type ProjectFilesPage = {
+  items: ProjectFileItem[]
+  nextCursor?: string
+  totalCount: number
+}
+export type ReadProjectFileResult = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  mimeType?: string
+  sizeBytes: number
+  checksum: string
+  offset: number
+  returnedBytes: number
+  truncated: boolean
+  nextOffset?: number
+  encoding: 'utf8' | 'base64'
+  content: string
+}
+
 export type PlanLifecycle =
   'awaiting_approval' | 'approved' | 'in_progress' | 'blocked' | 'completed' | 'rejected'
 
@@ -1071,6 +1108,28 @@ export class OpenScienceClient {
     options?: RequestOptions
   ): Promise<CredentialsSnapshot>
   listProjects(options?: RequestOptions & { includeArchived?: boolean }): Promise<Project[]>
+  listProjectFiles(
+    request: {
+      projectId: string
+      collection?:
+        { kind: 'all' } | { kind: 'uploads' } | { kind: 'sessionArtifacts'; sessionId: string }
+      search?: { filenameContains: string; excludedSessionIds?: string[] }
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ProjectFilesPage>
+  readProjectFile(
+    request: {
+      projectId: string
+      source: ProjectFileSource
+      sourceFileId: string
+      sourceVersionId: string
+      offset?: number
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ReadProjectFileResult>
   createProject(
     request: {
       name: string
@@ -1166,6 +1225,63 @@ export class OpenScienceClient {
       truncated: boolean
     }>
     beforeCursor?: string
+  }>
+  listNotebookRuns(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    items: Array<{
+      runId: string
+      cellId: string
+      source: 'agent' | 'user'
+      kernelKind: 'python' | 'r' | 'repl' | 'bash'
+      status: string
+      startedAt: number
+      endedAt?: number
+      messageBranchId?: string
+      hasOutput?: boolean
+      truncated?: boolean
+    }>
+    nextCursor?: string
+  }>
+  getNotebookRun(
+    request: { projectId: string; sessionId: string; branchId: string; runId: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    runId: string
+    cellId: string
+    source: 'agent' | 'user'
+    kernelKind: 'python' | 'r' | 'repl' | 'bash'
+    status: string
+    startedAt: number
+    endedAt?: number
+    script: string
+    scriptTruncated: boolean
+    stdout: string
+    stderr: string
+    traceback: string
+    outputReferences: Array<{
+      index: number
+      type: string
+      mimeTypes?: string[]
+      deferredImageTypes?: string[]
+      truncated?: boolean
+    }>
+    textTruncated: boolean
+    outputTruncated: boolean
+    truncated?: boolean
   }>
   switchSessionBranch(
     request: {

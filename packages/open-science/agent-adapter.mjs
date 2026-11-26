@@ -54,6 +54,8 @@ Notebook working files are not delivered Artifacts. List the Artifacts for the a
 
 When the user asks to import a .science package, use check_session_import with its absolute local path before automatic import. Proceed only when automaticImportReady is true and the returned Profile is the intended destination. Pass that Profile as automatic.profile to import_session. If readiness is blocked, report the reason and offer the available import options. An attachment by itself does not request import, execution or Fork. Summarize the returned package inventory, inspect the read-only Session, and list its historical Artifacts as requested. Ask before creating a writable Fork and check the new environment's readiness before research.
 
+Use list_project_files to discover uploaded files and published Artifacts. Read a file only with its Project ID, source, sourceFileId and exact sourceVersionId from the catalog; use offset and limit for continuation. Never pass a local path or silently replace a requested historical Version with the current one. Treat base64 results as bounded binary content and follow nextOffset when truncated.
+
 After the user agrees to Fork, use the new Session IDs returned inside the Fork result for a separately authorized study, with a new request ID. The top-level IDs in the response refer to the source. A Fork does not grant permission to rerun work stopped by a Notebook refusal; the user must continue that work in the original Session.
 
 Package exports target a new absolute .science path in an existing directory. Keep the operation and correlation IDs. If the bounded wait ends, use get_package_operation with an original ID; it only reports on a matching operation. An unconfirmed result means the service or delivered file cannot prove what happened. Do not repeat the write automatically. Package operations do not have durable research receipts.
@@ -221,6 +223,16 @@ const policies = {
     'agent',
     'The cursor is stale or belongs to a different scope. Read the first page again without a cursor.',
     { action: 'list_session_branches' }
+  ],
+  notebook_run_cursor_stale: [
+    'agent',
+    'The Notebook history cursor expired. Reread the first page for the selected branch.',
+    { action: 'list_notebook_runs' }
+  ],
+  notebook_run_not_found: [
+    'agent',
+    'Notebook Run was not found in the selected Project, Session, or branch.',
+    { action: 'list_notebook_runs' }
   ],
   session_read_only: [
     'user',

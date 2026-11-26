@@ -382,6 +382,38 @@ export class OpenScienceClient {
     return this.request(`/api/v1/projects${query}`, options)
   }
 
+  listProjectFiles(
+    { projectId, collection = { kind: 'all' }, search, cursor, limit = 20 },
+    options
+  ) {
+    const query = new URLSearchParams({
+      collection: collection.kind,
+      limit: String(limit)
+    })
+    if (collection.kind === 'sessionArtifacts') query.set('sessionId', collection.sessionId)
+    if (search?.filenameContains !== undefined)
+      query.set('filenameContains', search.filenameContains)
+    if (cursor !== undefined) query.set('cursor', cursor)
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/files?${query.toString()}`,
+      options
+    )
+  }
+
+  readProjectFile(request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(request.projectId)}/files/read`, {
+      ...options,
+      method: 'POST',
+      body: {
+        source: request.source,
+        sourceFileId: request.sourceFileId,
+        sourceVersionId: request.sourceVersionId,
+        ...(request.offset === undefined ? {} : { offset: request.offset }),
+        ...(request.limit === undefined ? {} : { limit: request.limit })
+      }
+    })
+  }
+
   createProject({ name, description, agentContext }, options) {
     return this.request('/api/v1/projects', {
       ...options,
@@ -451,6 +483,25 @@ export class OpenScienceClient {
 
   listSessionHistory(request, options) {
     return this.#readSessionHistoryPage('history', request, options)
+  }
+
+  listNotebookRuns({ sessionId, ...fields }, options) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs?${query}`,
+      options
+    )
+  }
+
+  getNotebookRun({ sessionId, runId, ...fields }, options) {
+    const query = new URLSearchParams(fields)
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}?${query}`,
+      options
+    )
   }
 
   switchSessionBranch({ sessionId, ...request }, options) {

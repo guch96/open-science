@@ -1433,8 +1433,12 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 | `list_sessions`                         | List sessions, optionally by project                      |
 | `update_session_archive`                | Archive or restore a Session with `revision`              |
 | `get_session`                           | Read Session status and import or Fork provenance         |
+| `list_project_files`                    | List Project uploads and published Artifacts              |
+| `read_project_file`                     | Read a bounded range of one exact file Version            |
 | `list_session_branches`                 | List Frame and Message Branch selections for a Session    |
 | `list_session_history`                  | Read a bounded page of one Message Branch history         |
+| `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch         |
+| `get_notebook_run`                      | Read capped code/text and deferred output references      |
 | `switch_session_branch`                 | Persistently select a branch in a writable Session        |
 | `get_session_configuration`             | Read session configuration and revision                   |
 | `update_session_configuration`          | Update settings with `expectedRevision`                   |

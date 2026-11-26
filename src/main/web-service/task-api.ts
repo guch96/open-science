@@ -71,6 +71,11 @@ import type {
   UpdateDeviceCredentialRequest
 } from '../../shared/settings'
 import type {
+  ListProjectFilesRequest,
+  ReadProjectFileRequest,
+  ReadProjectFileResult
+} from '../../shared/project-files'
+import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
   SubmitTaskRunRequest,
@@ -81,6 +86,8 @@ import type {
   TaskNotebookEnvironmentOperation,
   TaskNotebookEnvironmentRequest,
   TaskNotebookEnvironmentTarget,
+  TaskNotebookRunDetail,
+  TaskNotebookRunPage,
   TaskNotebookRuntime,
   TaskPlanResponseRequest,
   TaskProject,
@@ -115,6 +122,10 @@ import {
   type ManagedNotebookSetup
 } from '../notebook/environment-lifecycle-workflows'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
+import {
+  listNotebookRuns as projectNotebookRuns,
+  projectNotebookRunDetail
+} from '../tasks/notebook-history'
 import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
 import type {
   ExecuteNotebookCodeRequest,
@@ -142,6 +153,7 @@ import type {
 } from '../../shared/task-continuation'
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
+import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
 const log = createLogger('web-service:task-api')
@@ -157,6 +169,33 @@ const notebookContinuationRequest = z.strictObject({
 }) satisfies z.ZodType<TaskNotebookContinuationRequest>
 
 const notebookLanguage = z.enum(['python', 'r'])
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(z.string().trim().min(1).max(512)).max(1000).optional()
+  })
+  .optional()
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: z.string().trim().min(1) })
+])
+const projectFileListRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  collection: projectFileCollection,
+  search: projectFileSearch,
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100)
+})
+const projectFileReadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  source: projectFileSource,
+  sourceFileId: z.string().trim().min(1).max(512),
+  sourceVersionId: z.string().trim().min(1).max(512),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('register'),
@@ -326,7 +365,7 @@ type TaskApiPorts = {
   agent: TaskAgentPort
   notebook?: Pick<
     NotebookRuntimeService,
-    'inspectTaskExecution' | 'executeBackground' | 'getBackgroundRun'
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
   >
   notebookEnvironment?: ManagedNotebookSetup
   notebookRuntimes?: TaskNotebookRuntimes
@@ -334,6 +373,19 @@ type TaskApiPorts = {
   computePreferences?: TaskComputePreferencePort
   detectActiveSessions?: () => ReadonlyArray<{ projectId: string; sessionId: string }>
 }
+
+const notebookHistoryScope = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  branchId: z.string().trim().min(1).max(512)
+})
+const notebookRunListRequest = notebookHistoryScope.extend({
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100).optional()
+})
+const notebookRunDetailRequest = notebookHistoryScope.extend({
+  runId: z.string().trim().min(1).max(512)
+})
 
 type TaskApiDependencies = {
   createId: () => string
@@ -751,6 +803,29 @@ class HeadlessTaskApi {
     return this.runner.listProjects(options)
   }
 
+  listProjectFiles(request: unknown) {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply a valid Project Files collection and page.'
+      )
+    return projectFiles.listFiles(parsed.data as ListProjectFilesRequest)
+  }
+
+  readProjectFile(request: unknown): Promise<ReadProjectFileResult> {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileReadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Supply an exact Project file version.')
+    return projectFiles.readFile(parsed.data as ReadProjectFileRequest)
+  }
+
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
     this.requireLocalConnectorCaller()
     return this.invoke('settings:bootstrap', request) as Promise<BootstrapResult>
@@ -1117,6 +1192,53 @@ class HeadlessTaskApi {
       this.historyServiceId,
       request
     )
+  }
+
+  async listNotebookRuns(request: unknown): Promise<TaskNotebookRunPage> {
+    const parsed = notebookRunListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and page.')
+    const notebook = this.ports.notebook
+    if (!notebook)
+      throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    try {
+      const runs = await notebook.readAgentRunIndex({
+        projectId: parsed.data.projectId,
+        sessionId: parsed.data.sessionId
+      })
+      return projectNotebookRuns(
+        parsed.data.projectId,
+        parsed.data.sessionId,
+        parsed.data.branchId,
+        runs,
+        parsed.data
+      )
+    } catch (error) {
+      if (error instanceof TaskRunnerError) throw error
+      if (error instanceof Error && 'code' in error && error.code === 'notebook_run_cursor_stale')
+        throw new TaskRunnerError('notebook_run_cursor_stale', error.message)
+      throw error
+    }
+  }
+
+  async getNotebookRun(request: unknown): Promise<TaskNotebookRunDetail> {
+    const parsed = notebookRunDetailRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and runId.')
+    const notebook = this.ports.notebook
+    if (!notebook)
+      throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    const run = await notebook.readAgentRun(parsed.data)
+    const detail = run
+      ? projectNotebookRunDetail(
+          parsed.data.projectId,
+          parsed.data.sessionId,
+          parsed.data.branchId,
+          run
+        )
+      : undefined
+    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    return detail
   }
 
   switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {

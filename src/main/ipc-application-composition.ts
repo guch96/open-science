@@ -18,6 +18,7 @@ import type { ArtifactReproducibilityCheckState } from '../shared/artifact-repro
 import type { SessionSummary } from '../shared/session-persistence'
 import { type AppIconPreview, type AppIconVariant } from '../shared/settings'
 import type { UploadTransferProgress } from '../shared/uploads'
+import type { ReadProjectFileRequest } from '../shared/project-files'
 import { createAcpRuntime } from './acp/runtime-composition'
 import type { ApplicationCommandComposition } from './application-command-composition-contract'
 import { createApplicationEventModule, type ApplicationEventSource } from './application-events'
@@ -108,6 +109,7 @@ import {
 } from './storage/migration-state'
 import type { TaskControlPorts } from './tasks/task-control-ports'
 import type { TaskAgentPort } from './tasks/task-runner'
+import { readProjectFile } from './tasks/project-files'
 import type { TrayNavigationSession } from './tray-navigation'
 import { defaultOcrLanguagesForLocale } from '../shared/local-models'
 
@@ -184,7 +186,7 @@ export type ApplicationRuntimeInterfaces = {
   taskAgent: TaskAgentPort
   taskNotebook: Pick<
     import('./notebook/runtime-service').NotebookRuntimeService,
-    'inspectTaskExecution' | 'executeBackground' | 'getBackgroundRun'
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
   >
   taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
@@ -1085,6 +1087,11 @@ export const createApplicationModules = async (
             sessionProjection.ensureSessionProjection
           )
         ),
+      projectFiles: {
+        listFiles: (request) => sessionAuthority.projectFilesRepository.listFiles(request),
+        readFile: (request: ReadProjectFileRequest) =>
+          readProjectFile(uploadStorage.managedFileVersionService, request)
+      },
       specialists: {
         resolve: (reference) =>
           specialistCatalog.specialistService.resolveRunnableByReference(reference)
