@@ -1401,6 +1401,11 @@ Read the Markdown resource `openscience://agent/guide` or call `get_agent_guide`
 does not expose resources. The full local workflow requires the external Agent, MCP process, and
 service on the same machine with access to the input and delivery files.
 
+To switch a branch, call `list_session_branches` first and pass its `activeFrameId`,
+`activeBranchId`, and `revision` to `switch_session_branch` as `frameId`, `previousBranchId`,
+and `expectedRevision`. The operation only changes a writable idle Session; imported read-only
+Sessions, active work, stale revisions, and changed selections are rejected without a write.
+
 | Tool                                    | Purpose                                                   |
 | --------------------------------------- | --------------------------------------------------------- |
 | `doctor`                                | Check Agent and Python/R Notebook readiness               |
@@ -1426,6 +1431,7 @@ service on the same machine with access to the input and delivery files.
 | `get_session`                           | Read Session status and import or Fork provenance         |
 | `list_session_branches`                 | List Frame and Message Branch selections for a Session    |
 | `list_session_history`                  | Read a bounded page of one Message Branch history         |
+| `switch_session_branch`                 | Persistently select a branch in a writable Session        |
 | `get_session_configuration`             | Read session configuration and revision                   |
 | `update_session_configuration`          | Update settings with `expectedRevision`                   |
 | `start_run`                             | Submit research under a caller-supplied request ID        |

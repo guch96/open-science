@@ -258,6 +258,26 @@ const cases = [
     'PATCH',
     { expectedRevision: 4, memoryEnabled: false }
   ],
+  [
+    'switch_session_branch',
+    {
+      projectId: 'p/1',
+      sessionId: 's/1',
+      frameId: 'root-frame',
+      branchId: 'branch-b',
+      previousBranchId: 'branch-a',
+      expectedRevision: 4
+    },
+    '/api/v1/sessions/s%2F1/branch',
+    'PATCH',
+    {
+      projectId: 'p/1',
+      frameId: 'root-frame',
+      branchId: 'branch-b',
+      previousBranchId: 'branch-a',
+      expectedRevision: 4
+    }
+  ],
   ['get_run', { runId: 'r/1' }, '/api/v1/runs/r%2F1', 'GET', undefined],
   ['cancel_run', { runId: 'r/1' }, '/api/v1/runs/r%2F1/cancel', 'POST', undefined],
   ['get_plan', { sessionId: 's/1' }, '/api/v1/sessions/s%2F1/plan', 'GET', undefined],

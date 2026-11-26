@@ -417,6 +417,14 @@ export class OpenScienceClient {
     return this.#readSessionHistoryPage('history', request, options)
   }
 
+  switchSessionBranch({ sessionId, ...request }, options) {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/branch`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
+  }
+
   async #readSessionHistoryPage(resource, { sessionId, projectId, ...fields }, options) {
     const query = new URLSearchParams({ projectId })
     for (const [key, value] of Object.entries(fields)) {
