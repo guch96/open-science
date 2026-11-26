@@ -148,6 +148,18 @@ const addCapability = (
 const registerResource = (...definition) => addCapability({ cli: true, mcp: true }, ...definition)
 const historyScope = { projectId: projectId.max(512), sessionId: sessionId.max(512) }
 const historyCursor = z.string().min(1).max(2048)
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: id('Session ID.') })
+])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(id('Session ID.')).max(1000).optional()
+  })
+  .optional()
 
 registerResource(
   'list_runtimes',
@@ -166,6 +178,35 @@ registerResource(
   {},
   read,
   (client, _args, options) => client.listProjects(options)
+)
+registerResource(
+  'list_project_files',
+  'research',
+  'List uploaded files and published Artifacts in one Project. Use the returned sourceFileId and sourceVersionId for an exact read; this does not accept filesystem paths.',
+  {
+    projectId,
+    collection: projectFileCollection.default({ kind: 'all' }),
+    search: projectFileSearch,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listProjectFiles(args, options)
+)
+registerResource(
+  'read_project_file',
+  'research',
+  'Read a bounded range of one exact Project file version identified by Project, source, sourceFileId and sourceVersionId. Never supply a local path or rely on the latest version.',
+  {
+    projectId,
+    source: projectFileSource,
+    sourceFileId: id('Logical file ID returned by list_project_files.'),
+    sourceVersionId: id('Exact file Version ID returned by list_project_files or a prior read.'),
+    offset: z.number().int().nonnegative().optional(),
+    limit: z.number().int().min(1).max(524288).default(524288)
+  },
+  read,
+  (client, args, options) => client.readProjectFile(args, options)
 )
 registerResource(
   'create_project',
@@ -262,7 +303,11 @@ registerResource(
   'list_session_branches',
   'research',
   'List the Frames and branches of a Session, including the active selection and current revision. Does not change the selection.',
-  { ...historyScope, cursor: historyCursor.optional(), limit: z.number().int().min(1).max(100).default(20) },
+  {
+    ...historyScope,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
   read,
   (client, args, options) => client.listSessionBranches(args, options),
   undefined,

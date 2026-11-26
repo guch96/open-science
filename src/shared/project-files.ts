@@ -66,6 +66,32 @@ export type ProjectFilesPage = {
   totalCount: number
 }
 
+export type ReadProjectFileRequest = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  offset?: number
+  limit?: number
+}
+
+export type ReadProjectFileResult = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  mimeType?: string
+  sizeBytes: number
+  checksum: string
+  offset: number
+  returnedBytes: number
+  truncated: boolean
+  nextOffset?: number
+  encoding: 'utf8' | 'base64'
+  content: string
+}
+
 // Compatibility lookup for a restored preview tab. Hints identify metadata only; callers still
 // read file bytes through the returned logical sourceFileId/sourceVersionId pair.
 export type ResolveProjectFileRequest = {

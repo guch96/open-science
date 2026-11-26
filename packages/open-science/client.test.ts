@@ -235,6 +235,8 @@ describe('OpenScienceClient', () => {
         'createCredential',
         'updateCredential',
         'listProjects',
+        'listProjectFiles',
+        'readProjectFile',
         'listRuntimes',
         'createProject',
         'updateProject',

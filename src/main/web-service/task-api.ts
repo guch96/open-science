@@ -70,6 +70,11 @@ import type {
   UpdateDeviceCredentialRequest
 } from '../../shared/settings'
 import type {
+  ListProjectFilesRequest,
+  ReadProjectFileRequest,
+  ReadProjectFileResult
+} from '../../shared/project-files'
+import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
   SubmitTaskRunRequest,
@@ -133,6 +138,7 @@ import type {
 } from '../../shared/task-continuation'
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
+import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
 const log = createLogger('web-service:task-api')
@@ -148,6 +154,33 @@ const notebookContinuationRequest = z.strictObject({
 }) satisfies z.ZodType<TaskNotebookContinuationRequest>
 
 const notebookLanguage = z.enum(['python', 'r'])
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(z.string().trim().min(1).max(512)).max(1000).optional()
+  })
+  .optional()
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: z.string().trim().min(1) })
+])
+const projectFileListRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  collection: projectFileCollection,
+  search: projectFileSearch,
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100)
+})
+const projectFileReadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  source: projectFileSource,
+  sourceFileId: z.string().trim().min(1).max(512),
+  sourceVersionId: z.string().trim().min(1).max(512),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('register'),
@@ -703,6 +736,29 @@ class HeadlessTaskApi {
 
   listProjects(): Promise<TaskProject[]> {
     return this.runner.listProjects()
+  }
+
+  listProjectFiles(request: unknown) {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply a valid Project Files collection and page.'
+      )
+    return projectFiles.listFiles(parsed.data as ListProjectFilesRequest)
+  }
+
+  readProjectFile(request: unknown): Promise<ReadProjectFileResult> {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileReadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Supply an exact Project file version.')
+    return projectFiles.readFile(parsed.data as ReadProjectFileRequest)
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
