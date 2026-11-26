@@ -50,7 +50,7 @@ For continue_notebook_in_app, ask the user to open the original Session and bran
 
 Notebook working files are not delivered Artifacts. List the Artifacts for the accepted research runId, download the report and results table, and call get_delivery_status with the downloaded paths. Report execution.status and delivery.status separately. Say the handoff is complete only when handoffStatus is complete. If files verify but a Notebook cell failed, report both facts.
 
-When the user asks to import or inspect a .science package, import it from its absolute local path. An attachment by itself does not request import, execution or Fork. Summarize the returned package inventory, inspect the read-only Session, and list its historical Artifacts as requested. Ask before creating a writable Fork and check the new environment's readiness before research.
+When the user asks to import a .science package, use check_session_import with its absolute local path before automatic import. Proceed only when automaticImportReady is true and the returned Profile is the intended destination. Pass that Profile as automatic.profile to import_session. If readiness is blocked, report the reason and offer the available import options. An attachment by itself does not request import, execution or Fork. Summarize the returned package inventory, inspect the read-only Session, and list its historical Artifacts as requested. Ask before creating a writable Fork and check the new environment's readiness before research.
 
 After the user agrees to Fork, use the new Session IDs returned inside the Fork result for a separately authorized study, with a new request ID. The top-level IDs in the response refer to the source. A Fork does not grant permission to rerun work stopped by a Notebook refusal; the user must continue that work in the original Session.
 
@@ -524,13 +524,16 @@ export const listMcpCapabilities = (group) =>
     ? listAgentCapabilities('mcp')
     : listAgentCapabilities('mcp').filter((entry) => capabilityBelongsToMcpGroup(entry, group))
 
+const isExposedHere = (entry, exposure, mcpGroup) =>
+  Boolean(
+    entry &&
+    isExposed(entry, exposure) &&
+    (!mcpGroup || capabilityBelongsToMcpGroup(entry, mcpGroup))
+  )
+
 const getCapability = (name, exposure, mcpGroup) => {
   const entry = capabilities.get(name)
-  if (
-    !entry ||
-    !isExposed(entry, exposure) ||
-    (mcpGroup && !capabilityBelongsToMcpGroup(entry, mcpGroup))
-  ) {
+  if (!isExposedHere(entry, exposure, mcpGroup)) {
     throw new AgentError('capability_not_exposed')
   }
   return entry
@@ -1235,6 +1238,7 @@ export const invokeAgentCapability = async (
     mcpVersion,
     mcpCapabilityDigests,
     signal,
+    hasCapability: (name) => isExposedHere(capabilities.get(name), exposure, mcpGroup),
     getClient: async (requestSignal = signal) => {
       requestSignal?.throwIfAborted()
       client ??= await (entry.probeOnly ? probe : connect)({ configRoot, signal: requestSignal })

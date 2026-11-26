@@ -970,6 +970,23 @@ decision conflicts. Rejection or expiration (after ten minutes) cancels the expo
 candidate. Restart invalidates an outstanding review. If the staged bytes change, Open-Science
 refuses publication even when the size is unchanged.
 
+Before automatic import, use Core MCP `check_session_import` or its CLI equivalent:
+
+```bash
+printf '%s\n' '{"sourcePath":"/absolute/path/attached.science"}' \
+  | open-science tools call check_session_import --profile /absolute/path/profile --json
+```
+
+The check uses the CLI's reported version or the MCP handshake version and verifies the selected
+Profile, backend support, and file access from both the adapter and backend. Pass
+`expectedProfile` when the destination is already known. Check `automaticImportReady`; a
+blocked check returns a reason and next steps. The check does not import or validate the archive.
+
+When the user has authorized import and the check passes for their intended Profile, include
+`automatic: { "profile": "…" }` in `import_session` with the returned `profile`. The import
+rechecks readiness before submission. For an explicitly chosen import using the original
+workflow, omit `automatic` or use the CLI shortcut below.
+
 Import an attached `.science` package with the shared `import_session` capability. Pass the
 absolute `sourcePath` on the local shared filesystem and optionally `targetProjectId` for an
 existing Project or `newProjectName` for a new one. Omit both to create a new Project with
@@ -1428,6 +1445,7 @@ service on the same machine with access to the input and delivery files.
 | `get_delivery_status`                   | Check report and result table delivery for one Run        |
 | `export_session`                        | Export one Session to a local `.science` file             |
 | `respond_export_review`                 | Relay a user's decision about a specific sensitive export |
+| `check_session_import`                  | Check automatic import readiness                          |
 | `import_session`                        | Import a local `.science` file as a read-only Session     |
 | `fork_session`                          | Create a writable copy after the user agrees              |
 | `get_package_operation`                 | Check the outcome of a specific package operation         |
