@@ -13,6 +13,7 @@ import type {
   UpdateSessionConfigurationRequest
 } from './session-configuration'
 import type { DelegationPolicy, PersistedSessionStatus } from './session-persistence'
+export type { UpdateSessionArchiveRequest } from './session-persistence'
 import type { ActivePlanProjection } from './session-plan/contract'
 import type {
   TaskInteractionDecisionSource,
@@ -433,6 +434,7 @@ export type TaskApiErrorCode =
   | 'project_conflict'
   | 'session_not_found'
   | 'session_branch_not_found'
+  | 'session_branch_conflict'
   | 'session_history_cursor_stale'
   | 'session_busy'
   | 'session_revision_conflict'

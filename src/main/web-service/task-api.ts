@@ -116,6 +116,12 @@ import {
 } from '../notebook/environment-lifecycle-workflows'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
+import type {
+  ExecuteNotebookCodeRequest,
+  NotebookBackgroundRunLookupRequest,
+  NotebookBackgroundRunReceipt,
+  NotebookBackgroundRunResult
+} from '../../shared/notebook'
 import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
@@ -163,6 +169,32 @@ const notebookRuntimeMutation = z.discriminatedUnion('action', [
     runtimeId: z.string().min(1).max(4096)
   })
 ])
+
+const notebookExecutionRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  branchId: z.string().trim().min(1).max(512),
+  code: z
+    .string()
+    .min(1)
+    .max(4 * 1024 * 1024),
+  language: z.enum(['python', 'r']),
+  environment: z.string().trim().min(1).max(512).optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .positive()
+    .max(30 * 60 * 1_000 + 15_000)
+    .optional(),
+  helperModules: z.array(z.string().trim().min(1).max(512)).max(64).optional()
+})
+
+const notebookRunLookupRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  branchId: z.string().trim().min(1).max(512),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+})
 
 const taskNotebookRuntime = (
   env: DiscoveredInterpreter,
@@ -292,7 +324,10 @@ type TaskNotebookRuntimes = Pick<
 type TaskApiPorts = {
   commands: ApplicationCommandByNameDispatcher
   agent: TaskAgentPort
-  notebook?: Pick<NotebookRuntimeService, 'inspectTaskExecution'>
+  notebook?: Pick<
+    NotebookRuntimeService,
+    'inspectTaskExecution' | 'executeBackground' | 'getBackgroundRun'
+  >
   notebookEnvironment?: ManagedNotebookSetup
   notebookRuntimes?: TaskNotebookRuntimes
   controls?: TaskControlPorts
@@ -790,6 +825,86 @@ class HeadlessTaskApi {
       enabled: true
     })
     return taskNotebookRuntime(env, enablement)
+  }
+
+  /**
+   * Admit one direct Python/R Notebook execution under a durable caller request ID. The runtime
+   * service owns memory admission, code review, kernel reuse and durable Run terminalization; this
+   * adapter only binds the external request to the current writable Session branch.
+   */
+  async executeNotebook(requestId: string, input: unknown): Promise<NotebookBackgroundRunReceipt> {
+    this.requireTaskRelay()
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestId))
+      throw new TaskRunnerError('invalid_request', 'Notebook request ID is invalid.')
+    const parsed = notebookExecutionRequest.safeParse(input)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, sessionId, branchId, language and code for Notebook execution.'
+      )
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    if (session.packageOrigin)
+      throw new TaskRunnerError(
+        'session_read_only',
+        'Imported Session history is read-only. Fork it before executing Notebook code.'
+      )
+    if (session.archivedAt !== undefined)
+      throw new TaskRunnerError('session_archived', 'The Session is archived.')
+    const graph = session.conversationGraph
+    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+    if (!activeFrame || activeFrame.activeBranchId !== parsed.data.branchId)
+      throw new TaskRunnerError(
+        'session_branch_conflict',
+        'The requested Message Branch is no longer active. Read the Session and retry.'
+      )
+    if (!this.ports.notebook?.executeBackground)
+      throw new TaskRunnerError('notebook_setup_failed', 'Notebook execution is unavailable.')
+    try {
+      return await this.ports.notebook.executeBackground({
+        ...parsed.data,
+        projectId: session.projectId,
+        sessionId: session.id,
+        workspaceCwd: session.cwd,
+        executionInvocationId: requestId,
+        source: 'agent',
+        inputKind: 'cell',
+        background: true
+      } as ExecuteNotebookCodeRequest)
+    } catch (error) {
+      if (error instanceof Error && error.name === 'NotebookRunSubmissionConflictError')
+        throw new TaskRunnerError(
+          'submission_conflict',
+          'This request ID was already used with different Notebook code.'
+        )
+      throw error
+    }
+  }
+
+  async getNotebookRun(input: unknown): Promise<NotebookBackgroundRunResult> {
+    this.requireTaskRelay()
+    const parsed = notebookRunLookupRequest.safeParse(input)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, sessionId, branchId and the original Notebook requestId.'
+      )
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    const graph = session.conversationGraph
+    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+    if (!activeFrame || activeFrame.activeBranchId !== parsed.data.branchId)
+      throw new TaskRunnerError(
+        'session_branch_conflict',
+        'The requested Message Branch is no longer active. Read the Session and retry.'
+      )
+    if (!this.ports.notebook?.getBackgroundRun)
+      throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
+    return this.ports.notebook.getBackgroundRun({
+      projectId: session.projectId,
+      sessionId: session.id,
+      workspaceCwd: session.cwd,
+      branchId: parsed.data.branchId,
+      submissionIdentity: parsed.data.requestId
+    } as NotebookBackgroundRunLookupRequest)
   }
 
   private taskNotebookRuntimes(): TaskNotebookRuntimes {

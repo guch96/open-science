@@ -184,7 +184,7 @@ export type ApplicationRuntimeInterfaces = {
   taskAgent: TaskAgentPort
   taskNotebook: Pick<
     import('./notebook/runtime-service').NotebookRuntimeService,
-    'inspectTaskExecution'
+    'inspectTaskExecution' | 'executeBackground' | 'getBackgroundRun'
   >
   taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes

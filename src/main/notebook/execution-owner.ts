@@ -270,6 +270,7 @@ const dataRunFingerprint = (
         lane: notebookLaneKey(session.lane),
         code: cell.code,
         language: cell.language,
+        branchId: request.branchId ?? null,
         ...(request.background ? { executionMode: 'background' } : {}),
         timeoutMs: request.timeoutMs ?? null,
         source: request.source ?? 'agent',
