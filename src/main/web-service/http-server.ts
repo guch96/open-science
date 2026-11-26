@@ -233,6 +233,8 @@ type WebServerOptions = {
         | 'listProjectFiles'
         | 'readProjectFile'
         | 'switchSessionBranch'
+        | 'listNotebookRuns'
+        | 'getNotebookRun'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -1858,6 +1860,54 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const notebookRunsMatch = url.pathname.match(
+        /^\/api\/v1\/sessions\/([^/]+)\/notebook-runs(?:\/([^/]+))?$/
+      )
+      if (notebookRunsMatch && request.method === 'GET') {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook history requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const sessionId = decodeURIComponent(notebookRunsMatch[1])
+        const projectId = url.searchParams.get('projectId')
+        const branchId = url.searchParams.get('branchId')
+        if (!projectId || !branchId)
+          throw new TaskApiError('invalid_request', 'Project and branch are required.')
+        if (notebookRunsMatch[2]) {
+          if (!tasks.getNotebookRun) return false
+          reply(200, {
+            data: await tasks.getNotebookRun({
+              projectId,
+              sessionId,
+              branchId,
+              runId: decodeURIComponent(notebookRunsMatch[2])
+            })
+          })
+        } else {
+          if (!tasks.listNotebookRuns) return false
+          const limitValue = url.searchParams.get('limit')
+          const limit =
+            limitValue === null ? undefined : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+          reply(200, {
+            data: await tasks.listNotebookRuns({
+              projectId,
+              sessionId,
+              branchId,
+              ...(url.searchParams.get('cursor')
+                ? { cursor: url.searchParams.get('cursor')! }
+                : {}),
+              ...(limit === undefined ? {} : { limit })
+            })
+          })
+        }
+        return true
+      }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
       if (sessionArtifactsMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
@@ -2225,6 +2275,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   options.tasks.listSessionBranches &&
                   options.tasks.listSessionHistory
                     ? ['session-history']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listNotebookRuns &&
+                  options.tasks.getNotebookRun
+                    ? ['notebook-history']
                     : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']

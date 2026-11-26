@@ -97,7 +97,10 @@ const createWebServiceController = (
     applicationEvents: ApplicationEventSource
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
-    taskNotebook?: Pick<NotebookRuntimeService, 'inspectTaskExecution'>
+    taskNotebook?: Pick<
+      NotebookRuntimeService,
+      'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
+    >
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts

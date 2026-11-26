@@ -469,6 +469,25 @@ export class OpenScienceClient {
     return this.#readSessionHistoryPage('history', request, options)
   }
 
+  listNotebookRuns({ sessionId, ...fields }, options) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs?${query}`,
+      options
+    )
+  }
+
+  getNotebookRun({ sessionId, runId, ...fields }, options) {
+    const query = new URLSearchParams(fields)
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}?${query}`,
+      options
+    )
+  }
+
   switchSessionBranch({ sessionId, ...request }, options) {
     return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/branch`, {
       ...options,

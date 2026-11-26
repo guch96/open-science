@@ -67,6 +67,20 @@ it.each([
   }
 )
 
+it('exposes bounded Notebook history only through Research', async () => {
+  const connect = vi.fn()
+  const { client: research } = await groupedHarness(connect, 'research')
+  const { client: core } = await groupedHarness(connect, 'core')
+  const { client: literature } = await groupedHarness(connect, 'literature')
+  expect((await research.listTools()).tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(['list_notebook_runs', 'get_notebook_run'])
+  )
+  expect((await core.listTools()).tools.map((tool) => tool.name)).not.toContain('get_notebook_run')
+  expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toContain(
+    'list_notebook_runs'
+  )
+})
+
 it('exposes exact Project file discovery and reads only through Research', async () => {
   const { client: core } = await groupedHarness(vi.fn(), 'core')
   const { client: research } = await groupedHarness(vi.fn(), 'research')

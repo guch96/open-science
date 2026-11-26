@@ -222,6 +222,16 @@ const policies = {
     'The cursor is stale or belongs to a different scope. Read the first page again without a cursor.',
     { action: 'list_session_branches' }
   ],
+  notebook_run_cursor_stale: [
+    'agent',
+    'The Notebook history cursor expired. Reread the first page for the selected branch.',
+    { action: 'list_notebook_runs' }
+  ],
+  notebook_run_not_found: [
+    'agent',
+    'Notebook Run was not found in the selected Project, Session, or branch.',
+    { action: 'list_notebook_runs' }
+  ],
   session_read_only: [
     'user',
     'Imported history is read-only. Review the Session and ask the user before creating a writable Fork.',
