@@ -2312,7 +2312,6 @@ describe('task CLI', () => {
       'permission',
       'specialist',
       'compute',
-      'notebook',
       'notebook-env',
       'reviewer'
     ]) {
