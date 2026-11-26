@@ -542,6 +542,8 @@ export type Project = {
   description: string
   hasAgentContext: boolean
   isExample: boolean
+  archivedAt?: number
+  archiveRevision?: number
   createdAt: number
   updatedAt: number
 }
@@ -836,6 +838,7 @@ export type Session = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -1031,7 +1034,7 @@ export class OpenScienceClient {
     request: { displayName?: string; secret?: string },
     options?: RequestOptions
   ): Promise<CredentialsSnapshot>
-  listProjects(options?: RequestOptions): Promise<Project[]>
+  listProjects(options?: RequestOptions & { includeArchived?: boolean }): Promise<Project[]>
   createProject(
     request: {
       name: string
@@ -1048,6 +1051,11 @@ export class OpenScienceClient {
       description?: string
       agentContext?: string
     },
+    options?: RequestOptions
+  ): Promise<Project>
+  updateProjectArchive(
+    projectId: string,
+    request: { archived: boolean; expectedArchiveRevision: number },
     options?: RequestOptions
   ): Promise<Project>
   getProjectSessionDefaults(
@@ -1071,7 +1079,15 @@ export class OpenScienceClient {
     },
     options?: RequestOptions
   ): ReturnType<OpenScienceClient['getProjectSessionDefaults']>
-  listSessions(projectId?: string, options?: RequestOptions): Promise<Session[]>
+  listSessions(
+    projectId?: string,
+    options?: RequestOptions & { includeArchived?: boolean }
+  ): Promise<Session[]>
+  updateSessionArchive(
+    sessionId: string,
+    request: { projectId: string; archived: boolean; expectedRevision: number },
+    options?: RequestOptions
+  ): Promise<Session>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
   listSessionBranches(
     request: { projectId: string; sessionId: string; cursor?: string; limit?: number },

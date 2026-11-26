@@ -168,9 +168,15 @@ registerResource(
   'list_projects',
   'research',
   'List projects and their IDs before choosing a research destination.',
-  {},
+  {
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe('Include archived Projects when locating one to restore.')
+  },
   read,
-  (client, _args, options) => client.listProjects(options)
+  (client, { includeArchived }, options) =>
+    client.listProjects({ ...options, ...(includeArchived === true ? { includeArchived } : {}) })
 )
 registerResource(
   'create_project',
@@ -249,10 +255,49 @@ registerResource(
   'research',
   'List sessions, optionally within one project. Use the returned ID to inspect or continue a session.',
   {
-    projectId: projectId.optional()
+    projectId: projectId.optional(),
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe('Include archived Sessions when locating one to restore.')
   },
   read,
-  (client, args, options) => client.listSessions(args.projectId, options)
+  (client, { projectId, includeArchived }, options) =>
+    client.listSessions(projectId, {
+      ...options,
+      ...(includeArchived === true ? { includeArchived } : {})
+    })
+)
+registerResource(
+  'update_project_archive',
+  'research',
+  'Archive or restore an idle Project using its current archive revision. Read the Project with includeArchived first when restoring.',
+  {
+    projectId,
+    archived: z.boolean(),
+    expectedArchiveRevision: z
+      .number()
+      .int()
+      .nonnegative()
+      .describe('Current archiveRevision returned by list_projects.')
+  },
+  { ...write, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, archived, expectedArchiveRevision }, options) =>
+    client.updateProjectArchive(projectId, { archived, expectedArchiveRevision }, options)
+)
+registerResource(
+  'update_session_archive',
+  'research',
+  'Archive or restore an idle writable Session using its current revision. Imported read-only Sessions cannot be changed.',
+  {
+    projectId,
+    sessionId,
+    archived: z.boolean(),
+    expectedRevision: expectedRevision.describe('Current Session revision returned by get_session.')
+  },
+  { ...write, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, sessionId, archived, expectedRevision }, options) =>
+    client.updateSessionArchive(sessionId, { projectId, archived, expectedRevision }, options)
 )
 registerResource(
   'get_session',
