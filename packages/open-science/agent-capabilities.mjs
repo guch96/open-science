@@ -108,6 +108,11 @@ const write = {
   idempotentHint: false,
   openWorldHint: true
 }
+const sessionBranchWrite = {
+  ...write,
+  destructiveHint: false,
+  openWorldHint: false
+}
 // Local Literature writes: no external effects; membership/status updates converge on repeat.
 const libraryWrite = { ...write, openWorldHint: false }
 const libraryUpdate = { ...libraryWrite, idempotentHint: true }
@@ -146,6 +151,8 @@ const addCapability = (
   })
 }
 const registerResource = (...definition) => addCapability({ cli: true, mcp: true }, ...definition)
+const historyScope = { projectId: projectId.max(512), sessionId: sessionId.max(512) }
+const historyCursor = z.string().min(1).max(2048)
 
 registerResource(
   'list_runtimes',
@@ -300,6 +307,51 @@ registerResource(
   read,
   (client, { sessionId, projectId }, options) =>
     client.getSession(sessionId, { ...options, projectId })
+)
+registerResource(
+  'list_session_branches',
+  'research',
+  'List the Frames and branches of a Session, including the active selection and current revision. Does not change the selection.',
+  {
+    ...historyScope,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listSessionBranches(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
+)
+registerResource(
+  'list_session_history',
+  'research',
+  'Read a bounded page of messages on a branch returned by list_session_branches. Start at the most recent page; use its beforeCursor to read older messages. An expired cursor requires rereading the first page.',
+  {
+    ...historyScope,
+    branchId: id('Branch ID returned by list_session_branches.').max(512),
+    beforeCursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(200).default(80)
+  },
+  read,
+  (client, args, options) => client.listSessionHistory(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
+)
+registerResource(
+  'switch_session_branch',
+  'research',
+  'Persistently switch the active conversation branch in a writable Session. Read the current branches first and supply its Frame, current branch, and revision; running, read-only, stale, or unsupported Frame requests are rejected.',
+  {
+    ...historyScope,
+    frameId: id('Active root Agent Frame ID returned by list_session_branches.').max(512),
+    branchId: id('Target branch ID returned by list_session_branches.').max(512),
+    previousBranchId: id('Current branch ID returned by list_session_branches.').max(512),
+    expectedRevision
+  },
+  sessionBranchWrite,
+  (client, args, options) => client.switchSessionBranch(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
 )
 registerResource(
   'get_session_configuration',

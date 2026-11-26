@@ -3,9 +3,10 @@ import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfe
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { extname, resolve, sep } from 'node:path'
+import { extname, isAbsolute, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -44,6 +45,7 @@ import type {
   UpdateProjectSessionDefaultsRequest,
   UpdateSessionConfigurationRequest
 } from '../../shared/session-configuration'
+import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
 import { PlanCommandError } from '../../shared/session-plan/contract'
 import type {
   TaskInteractionScope,
@@ -57,6 +59,7 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
 import {
@@ -118,6 +121,30 @@ const STATIC_RESPONSE_SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer'
 } as const
+
+const importReadinessRequest = z.strictObject({
+  sourcePath: z
+    .string()
+    .min(1)
+    .max(32768)
+    .regex(/\.science$/i)
+    .refine((path) => isAbsolute(path) && !path.includes('\0'))
+})
+
+async function isReadableSessionPackage(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false
+    const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    try {
+      const metadata = await file.stat()
+      return metadata.isFile() && metadata.size <= PACKAGE_MAX_BYTES
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return false
+  }
+}
 
 // Remote Browser access is an application session, not authority over native host lifecycle and
 // shell integration. The catalog keeps that authority decision aligned with renderer installation.
@@ -200,6 +227,9 @@ type WebServerOptions = {
         | 'getProjectSessionDefaults'
         | 'updateProjectSessionDefaults'
         | 'getSessionConfiguration'
+        | 'listSessionBranches'
+        | 'listSessionHistory'
+        | 'switchSessionBranch'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -653,6 +683,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'session_history_cursor_stale' ||
     error.code === 'session_project_mismatch'
   )
     return 409
@@ -1733,11 +1764,81 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const historyMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/(branches|history)$/)
+      if (historyMatch && request.method === 'GET') {
+        const readRequest = {
+          ...Object.fromEntries(url.searchParams),
+          sessionId: decodeURIComponent(historyMatch[1]),
+          ...(url.searchParams.get('limit') === null
+            ? {}
+            : {
+                limit: /^\d+$/u.test(url.searchParams.get('limit')!)
+                  ? Number(url.searchParams.get('limit'))
+                  : NaN
+              })
+        }
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Session history requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const query = Object.fromEntries(url.searchParams)
+        if ('sessionId' in query || Object.keys(query).length !== url.searchParams.size) {
+          throw new TaskApiError(
+            'invalid_request',
+            'Session history query parameters must be unique.'
+          )
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        let data
+        if (historyMatch[2] === 'branches') {
+          if (!tasks.listSessionBranches) return false
+          data = await tasks.listSessionBranches(readRequest)
+        } else {
+          if (!tasks.listSessionHistory) return false
+          data = await tasks.listSessionHistory(readRequest)
+        }
+        reply(200, {
+          data
+        })
+        return true
+      }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
       if (sessionArtifactsMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
           data: await tasks.listArtifacts(decodeURIComponent(sessionArtifactsMatch[1]))
+        })
+        return true
+      }
+      const sessionBranchMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/branch$/)
+      if (sessionBranchMatch && request.method === 'PATCH' && tasks.switchSessionBranch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Session branch switching requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<SwitchSessionBranchRequest, 'sessionId'> & { sessionId?: string }
+        const sessionId = decodeURIComponent(sessionBranchMatch[1])
+        if (body.sessionId !== undefined && body.sessionId !== sessionId) {
+          throw new TaskApiError('invalid_request', 'Session ID does not match the URL.')
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.switchSessionBranch({ ...body, sessionId })
         })
         return true
       }
@@ -2069,6 +2170,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   ...(auth.localBearer && options.tasks.setRunInteractionMode
                     ? ['task-delegation']
                     : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listSessionBranches &&
+                  options.tasks.listSessionHistory
+                    ? ['session-history']
+                    : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']
                     : []),
@@ -2105,7 +2211,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? ['agent-package-operations', 'agent-package-fork']
               : []),
             ...(auth.localBearer && rpcChannels.includes('sessions:package-operation')
-              ? ['agent-package-import', 'agent-sensitive-export-review']
+              ? [
+                  'agent-package-import',
+                  'agent-package-import-readiness',
+                  'agent-sensitive-export-review'
+                ]
               : [])
           ],
           rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
@@ -2136,6 +2246,59 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         response.once('finish', scheduleShutdown)
         response.once('close', scheduleShutdown)
         json(response, 202, { ok: true })
+        return
+      }
+
+      if (
+        url.pathname === '/api/v1/session-package/import-readiness' &&
+        request.method === 'POST'
+      ) {
+        if (!auth.localBearer) {
+          json(response, 403, {
+            error: {
+              code: 'forbidden',
+              message: 'Checking a local package path requires local CLI or MCP access.'
+            }
+          })
+          return
+        }
+        if (
+          !options.applicationCommands.localWeb
+            .commandNames()
+            .includes('sessions:package-operation')
+        ) {
+          json(response, 404, {
+            error: { code: 'not_found', message: 'Package import is unavailable.' }
+          })
+          return
+        }
+        let body: unknown
+        try {
+          body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+        } catch (error) {
+          const exceeded = error instanceof RequestBodyBudgetExceededError
+          json(response, exceeded ? (error.dimension === 'request' ? 413 : 429) : 400, {
+            error: {
+              code: 'invalid_request',
+              message: exceeded ? error.message : 'Expected an absolute .science path.'
+            }
+          })
+          return
+        }
+        const requestBody = importReadinessRequest.safeParse(body)
+        if (!requestBody.success) {
+          json(response, 400, {
+            error: { code: 'invalid_request', message: 'Expected an absolute .science path.' }
+          })
+          return
+        }
+        const sourceReadable = await isReadableSessionPackage(requestBody.data.sourcePath)
+        json(response, 200, { data: { profile: options.bootstrap.configRoot, sourceReadable } })
         return
       }
 

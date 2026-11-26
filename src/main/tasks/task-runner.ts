@@ -70,6 +70,7 @@ import {
   type PersistedChatSession,
   type UpdateSessionArchiveRequest,
   type PersistedMessageImage,
+  type SaveSessionOptions,
   type PersistedToolActivity,
   type SettleTaskSessionCompletionRequest,
   type StageTaskSessionCompletionRequest
@@ -114,6 +115,7 @@ import {
   type TaskContinuationTracker
 } from '../../shared/task-continuation'
 import { TaskRunnerError } from './task-runner-error'
+import { switchSessionBranch, type SwitchSessionBranchResult } from './session-branch'
 
 const log = createLogger('task-runner')
 
@@ -144,7 +146,7 @@ type TaskSessionPort = {
   ): Promise<{ session: PersistedChatSession; artifact: PersistedArtifact } | undefined>
   list(): Promise<PersistedChatSession[]>
   get?(request: TaskSessionReadRequest): Promise<PersistedChatSession | undefined>
-  save(session: PersistedChatSession): Promise<PersistedChatSession>
+  save(session: PersistedChatSession, options?: SaveSessionOptions): Promise<PersistedChatSession>
   bindSession(request: BindTaskSessionRequest): Promise<PersistedChatSession>
   admitTurn(request: AdmitTaskSessionTurnRequest): Promise<PersistedChatSession>
   stageCompletion(request: StageTaskSessionCompletionRequest): Promise<PersistedChatSession>
@@ -1126,6 +1128,18 @@ class TaskRunner {
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {
     return summarizeSession(await this.findSession(sessionId, projectId))
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return switchSessionBranch(
+      (sessionId, projectId) => this.findSession(sessionId, projectId),
+      (session, options) => this.dependencies.sessions.save(session, options),
+      (session) =>
+        this.activeRunBySession.has(session.id) ||
+        this.dependencies.isSessionBusy?.(session.projectId, session.id) === true,
+      this.dependencies.now,
+      request
+    )
   }
 
   async ensureSessionAttached(sessionId: string): Promise<PersistedChatSession> {
