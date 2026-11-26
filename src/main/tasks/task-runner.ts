@@ -38,6 +38,7 @@ import {
   PROJECT_DESCRIPTION_MAX_LENGTH,
   PROJECT_NAME_MAX_LENGTH,
   type Project,
+  type UpdateProjectArchiveRequest,
   type UpdateProjectRequest
 } from '../../shared/projects'
 import {
@@ -67,6 +68,7 @@ import {
   type PersistedArtifact,
   type PersistedChatMessage,
   type PersistedChatSession,
+  type UpdateSessionArchiveRequest,
   type PersistedMessageImage,
   type PersistedToolActivity,
   type SettleTaskSessionCompletionRequest,
@@ -127,6 +129,7 @@ type TaskProjectPort = {
   list(): Promise<Project[]>
   create(request: CreateTaskProjectRequest): Promise<Project>
   update?(request: UpdateProjectRequest): Promise<Project>
+  updateArchive?(request: UpdateProjectArchiveRequest): Promise<Project>
 }
 
 type TaskSessionReadRequest = {
@@ -151,6 +154,7 @@ type TaskSessionPort = {
     session: PersistedChatSession,
     expectedRevision: number
   ): Promise<PersistedChatSession>
+  updateArchive?(request: UpdateSessionArchiveRequest): Promise<PersistedChatSession>
   setDelegationPolicy(projectId: string, sessionId: string, policy: DelegationPolicy): Promise<void>
 }
 
@@ -687,6 +691,7 @@ const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => 
   specialistId: session.specialistId,
   delegationPolicy: session.delegationPolicy === 'deny' ? 'deny' : 'allow',
   pinned: session.pinned === true,
+  ...(session.revision !== undefined ? { revision: session.revision } : {}),
   archivedAt: session.archivedAt,
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
@@ -707,6 +712,7 @@ const projectTaskProjection = (project: Project): TaskProject => ({
   isExample: project.isExample,
   ...(project.pinned ? { pinned: true } : {}),
   ...(project.archivedAt ? { archivedAt: project.archivedAt } : {}),
+  ...(project.archiveRevision !== undefined ? { archiveRevision: project.archiveRevision } : {}),
   createdAt: project.createdAt,
   updatedAt: project.updatedAt,
   hasAgentContext: Boolean(project.agentContext?.trim())
@@ -922,8 +928,11 @@ class TaskRunner {
     return { runId: run.id, sessionId: run.sessionId, projectId: run.projectId }
   }
 
-  async listProjects(): Promise<TaskProject[]> {
-    return (await this.dependencies.projects.list()).map(projectTaskProjection)
+  async listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    const projects = await this.dependencies.projects.list()
+    return projects
+      .filter((project) => options.includeArchived === true || project.archivedAt === undefined)
+      .map(projectTaskProjection)
   }
 
   async createProject(request: CreateTaskProjectRequest): Promise<TaskProject> {
@@ -1027,11 +1036,92 @@ class TaskRunner {
     }
   }
 
-  async listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
+  async updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    if (
+      !request ||
+      typeof request.id !== 'string' ||
+      !request.id.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedArchiveRevision) ||
+      request.expectedArchiveRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Project archive update.')
+    }
+    if (!this.dependencies.projects.updateArchive) {
+      throw new Error('Project archive is unavailable.')
+    }
+    try {
+      return projectTaskProjection(await this.dependencies.projects.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Project archive state changed elsewhere.') {
+        throw new TaskRunnerError(
+          'project_conflict',
+          'Project archive state changed elsewhere. Refresh it and try again.'
+        )
+      }
+      if (error instanceof Error && error.message === 'Project not found.') {
+        throw new TaskRunnerError('project_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('project_conflict', error.message)
+      }
+      throw error
+    }
+  }
+
+  async listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
     const sessions = await this.dependencies.sessions.list()
-    if (!projectId) return sessions.map(summarizeSession)
+    const visible = sessions.filter(
+      (session) => options.includeArchived === true || session.archivedAt === undefined
+    )
+    if (!projectId) return visible.map(summarizeSession)
     const resolved = await this.resolveProject(projectId)
-    return sessions.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+    return visible.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+  }
+
+  async updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    if (
+      !request ||
+      typeof request.projectId !== 'string' ||
+      !request.projectId.trim() ||
+      typeof request.sessionId !== 'string' ||
+      !request.sessionId.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Session archive update.')
+    }
+    const session = await this.findSession(request.sessionId, request.projectId)
+    if (session.packageOrigin) {
+      throw new TaskRunnerError('session_read_only', 'Imported Session is read-only.')
+    }
+    if (!this.dependencies.sessions.updateArchive) {
+      throw new Error('Session archive is unavailable.')
+    }
+    try {
+      return summarizeSession(await this.dependencies.sessions.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('read-only')) {
+        throw new TaskRunnerError('session_read_only', error.message)
+      }
+      if (error instanceof Error && error.message.includes('revision conflict')) {
+        throw new TaskRunnerError('session_revision_conflict', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('session_busy', error.message)
+      }
+      if (error instanceof Error && error.message === 'Session not found.') {
+        throw new TaskRunnerError('session_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('archived Project')) {
+        throw new TaskRunnerError('project_archived', error.message)
+      }
+      throw error
+    }
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {

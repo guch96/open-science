@@ -291,6 +291,8 @@ export type TaskSessionSummary = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  /** Durable Session revision used for archive/restore compare-and-set updates. */
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number

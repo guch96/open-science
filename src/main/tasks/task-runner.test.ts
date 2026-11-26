@@ -16,6 +16,7 @@ import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { ArtifactFile } from '../../shared/artifacts'
 import { ComputeHostPreferenceValidationError } from '../../shared/compute'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import { resolveProviderEffectiveModel } from '../../shared/provider-reasoning-effort'
 import type { SettingsSnapshot } from '../../shared/settings'
 import {
@@ -1879,6 +1880,39 @@ describe('TaskRunner', () => {
     await expect(runner.listProjects()).resolves.toEqual([{ ...project, hasAgentContext: false }])
   })
 
+  it('filters archived projects unless requested and updates archive state with its CAS token', async () => {
+    const archived = { ...project, id: 'project-archived', archivedAt: 10, archiveRevision: 1 }
+    const updateArchive = vi.fn(async (request: UpdateProjectArchiveRequest) => ({
+      ...(request.archived ? { ...archived, id: request.id } : project),
+      archiveRevision: request.expectedArchiveRevision + 1
+    }))
+    const runner = createRunner({
+      projects: {
+        list: async () => [project, archived],
+        create: async (request) => ({ ...project, ...request }),
+        updateArchive
+      }
+    })
+
+    await expect(runner.listProjects()).resolves.toEqual([{ ...project, hasAgentContext: false }])
+    await expect(runner.listProjects({ includeArchived: true })).resolves.toEqual([
+      { ...project, hasAgentContext: false },
+      { ...archived, archiveRevision: 1, hasAgentContext: false }
+    ])
+    await expect(
+      runner.updateProjectArchive({
+        id: project.id,
+        archived: true,
+        expectedArchiveRevision: 0
+      })
+    ).resolves.toMatchObject({ archivedAt: 10, archiveRevision: 1 })
+    expect(updateArchive).toHaveBeenCalledWith({
+      id: project.id,
+      archived: true,
+      expectedArchiveRevision: 0
+    })
+  })
+
   it('projects and updates Agent Context without exposing its contents', async () => {
     const contextualProject = { ...project, agentContext: 'Always cite sources.' }
     const update = vi.fn(async (request) => ({ ...contextualProject, ...request, updatedAt: 2 }))
@@ -1951,6 +1985,73 @@ describe('TaskRunner', () => {
     await expect(runner.listSessions(project.id)).resolves.toEqual([
       expect.objectContaining({ id: session.id, projectId: project.id, title: session.title })
     ])
+  })
+
+  it('filters archived sessions and preserves the session revision in archive results', async () => {
+    const archived = { ...session, id: 'session-archived', archivedAt: 10, revision: 3 }
+    const updateArchive = vi.fn(
+      async (request: {
+        projectId: string
+        sessionId: string
+        archived: boolean
+        expectedRevision: number
+      }) => (request.archived ? archived : session)
+    )
+    const runner = createRunner({
+      sessions: {
+        list: async () => [session, archived],
+        updateArchive
+      }
+    })
+
+    await expect(runner.listSessions(project.id)).resolves.toEqual([
+      expect.objectContaining({ id: session.id })
+    ])
+    await expect(runner.listSessions(project.id, { includeArchived: true })).resolves.toEqual([
+      expect.objectContaining({ id: session.id }),
+      expect.objectContaining({ id: archived.id, archivedAt: 10, revision: 3 })
+    ])
+    await expect(
+      runner.updateSessionArchive({
+        projectId: project.id,
+        sessionId: session.id,
+        archived: true,
+        expectedRevision: 0
+      })
+    ).resolves.toMatchObject({ id: archived.id, archivedAt: 10, revision: 3 })
+    expect(updateArchive).toHaveBeenCalledWith({
+      projectId: project.id,
+      sessionId: session.id,
+      archived: true,
+      expectedRevision: 0
+    })
+  })
+
+  it('rejects archive changes to imported read-only Sessions before invoking persistence', async () => {
+    const updateArchive = vi.fn()
+    const imported = {
+      ...session,
+      packageOrigin: {
+        importId: 'import-1',
+        sourceProjectId: 'source-project',
+        sourceSessionId: 'source-session',
+        importedAt: 1,
+        manifestChecksum: 'a'.repeat(64)
+      }
+    }
+    const runner = createRunner({
+      sessions: { list: async () => [imported], updateArchive }
+    })
+
+    await expect(
+      runner.updateSessionArchive({
+        projectId: project.id,
+        sessionId: imported.id,
+        archived: true,
+        expectedRevision: 0
+      })
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+    expect(updateArchive).not.toHaveBeenCalled()
   })
 
   it('uses targeted Session reads for direct queries without hydrating the catalog', async () => {

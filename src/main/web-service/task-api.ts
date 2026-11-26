@@ -34,6 +34,7 @@ import type {
   ManagedFileVersionIpcResult
 } from '../../shared/managed-file-versions'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import type { ReviewRunResult, ReviewWithChecks } from '../../shared/reviewer'
 import type {
   UpdateProjectSessionDefaultsRequest,
@@ -90,6 +91,7 @@ import type {
   TaskSubmission,
   TaskSessionConfiguration,
   TaskSessionSummary,
+  UpdateSessionArchiveRequest,
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -421,7 +423,9 @@ class HeadlessTaskApi {
               ? 'projects:update'
               : 'projects:update-session-defaults',
             request
-          ) as Promise<Project>
+          ) as Promise<Project>,
+        updateArchive: (request) =>
+          this.invoke('projects:update-archive', request) as Promise<Project>
       },
       sessions: {
         findArtifact: async (artifactId) => {
@@ -462,6 +466,8 @@ class HeadlessTaskApi {
             session,
             expectedRevision
           ) as Promise<PersistedChatSession>,
+        updateArchive: (request) =>
+          this.invoke('sessions:update-archive', request) as Promise<PersistedChatSession>,
         setDelegationPolicy: async (projectId, sessionId, policy) => {
           await this.invoke('sessions:set-delegation-policy', projectId, sessionId, policy)
         }
@@ -699,8 +705,8 @@ class HeadlessTaskApi {
     return this.callerContexts.run(context, operation)
   }
 
-  listProjects(): Promise<TaskProject[]> {
-    return this.runner.listProjects()
+  listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    return this.runner.listProjects(options)
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
@@ -950,8 +956,19 @@ class HeadlessTaskApi {
     return this.runner.updateProject(projectId, request)
   }
 
-  listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
-    return this.runner.listSessions(projectId)
+  updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    return this.runner.updateProjectArchive(request)
+  }
+
+  listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
+    return this.runner.listSessions(projectId, options)
+  }
+
+  updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    return this.runner.updateSessionArchive(request)
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {

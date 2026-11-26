@@ -167,7 +167,9 @@ type WebServerOptions = {
     | 'listProjects'
     | 'createProject'
     | 'updateProject'
+    | 'updateProjectArchive'
     | 'listSessions'
+    | 'updateSessionArchive'
     | 'getSession'
     | 'startRun'
     | 'getRun'
@@ -1332,7 +1334,11 @@ const handleTaskApiRequest = async (
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
-        reply(200, { data: await tasks.listProjects() })
+        reply(200, {
+          data: await tasks.listProjects({
+            includeArchived: url.searchParams.get('includeArchived') === 'true'
+          })
+        })
         return true
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'POST') {
@@ -1406,10 +1412,32 @@ const handleTaskApiRequest = async (
         })
         return true
       }
-      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+      const projectArchiveMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/archive$/)
+      if (projectArchiveMatch && request.method === 'PATCH' && tasks.updateProjectArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
-          data: await tasks.listSessions(url.searchParams.get('project') ?? undefined)
+          data: await tasks.updateProjectArchive({
+            id: decodeURIComponent(projectArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedArchiveRevision: body.expectedArchiveRevision as number
+          })
+        })
+        return true
+      }
+      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('project') ?? undefined
+        const includeArchived = url.searchParams.get('includeArchived') === 'true'
+        reply(200, {
+          data: includeArchived
+            ? await tasks.listSessions(projectId, { includeArchived: true })
+            : await tasks.listSessions(projectId)
         })
         return true
       }
@@ -1748,6 +1776,25 @@ const handleTaskApiRequest = async (
             decodeURIComponent(sessionMatch[1]),
             url.searchParams.get('project') ?? undefined
           )
+        })
+        return true
+      }
+      const sessionArchiveMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/archive$/)
+      if (sessionArchiveMatch && request.method === 'PATCH' && tasks.updateSessionArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.updateSessionArchive({
+            projectId: body.projectId as string,
+            sessionId: decodeURIComponent(sessionArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedRevision: body.expectedRevision as number
+          })
         })
         return true
       }
