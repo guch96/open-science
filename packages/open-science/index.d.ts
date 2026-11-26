@@ -542,8 +542,47 @@ export type Project = {
   description: string
   hasAgentContext: boolean
   isExample: boolean
+  archivedAt?: number
+  archiveRevision?: number
   createdAt: number
   updatedAt: number
+}
+
+export type ProjectFileSource = 'artifact' | 'upload'
+export type ProjectFileItem = {
+  id: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  checksum?: string
+  projectId: string
+  sessionId: string
+  name: string
+  path: string
+  mimeType?: string
+  size: number
+  sortAtMs: number
+}
+export type ProjectFilesPage = {
+  items: ProjectFileItem[]
+  nextCursor?: string
+  totalCount: number
+}
+export type ReadProjectFileResult = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  mimeType?: string
+  sizeBytes: number
+  checksum: string
+  offset: number
+  returnedBytes: number
+  truncated: boolean
+  nextOffset?: number
+  encoding: 'utf8' | 'base64'
+  content: string
 }
 
 export type PlanLifecycle =
@@ -836,6 +875,7 @@ export type Session = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -1031,7 +1071,29 @@ export class OpenScienceClient {
     request: { displayName?: string; secret?: string },
     options?: RequestOptions
   ): Promise<CredentialsSnapshot>
-  listProjects(options?: RequestOptions): Promise<Project[]>
+  listProjects(options?: RequestOptions & { includeArchived?: boolean }): Promise<Project[]>
+  listProjectFiles(
+    request: {
+      projectId: string
+      collection?:
+        { kind: 'all' } | { kind: 'uploads' } | { kind: 'sessionArtifacts'; sessionId: string }
+      search?: { filenameContains: string; excludedSessionIds?: string[] }
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ProjectFilesPage>
+  readProjectFile(
+    request: {
+      projectId: string
+      source: ProjectFileSource
+      sourceFileId: string
+      sourceVersionId: string
+      offset?: number
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ReadProjectFileResult>
   createProject(
     request: {
       name: string
@@ -1048,6 +1110,11 @@ export class OpenScienceClient {
       description?: string
       agentContext?: string
     },
+    options?: RequestOptions
+  ): Promise<Project>
+  updateProjectArchive(
+    projectId: string,
+    request: { archived: boolean; expectedArchiveRevision: number },
     options?: RequestOptions
   ): Promise<Project>
   getProjectSessionDefaults(
@@ -1071,7 +1138,15 @@ export class OpenScienceClient {
     },
     options?: RequestOptions
   ): ReturnType<OpenScienceClient['getProjectSessionDefaults']>
-  listSessions(projectId?: string, options?: RequestOptions): Promise<Session[]>
+  listSessions(
+    projectId?: string,
+    options?: RequestOptions & { includeArchived?: boolean }
+  ): Promise<Session[]>
+  updateSessionArchive(
+    sessionId: string,
+    request: { projectId: string; archived: boolean; expectedRevision: number },
+    options?: RequestOptions
+  ): Promise<Session>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
   listSessionBranches(
     request: { projectId: string; sessionId: string; cursor?: string; limit?: number },

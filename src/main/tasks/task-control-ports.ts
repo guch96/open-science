@@ -1,10 +1,20 @@
 export { TaskRunTracingError } from '../../shared/task-api'
+import type {
+  ListProjectFilesRequest,
+  ProjectFilesPage,
+  ReadProjectFileRequest,
+  ReadProjectFileResult
+} from '../../shared/project-files'
 
 type TaskControlPorts = {
   findSessionAfterCatalogHydration?(sessionId: string): Promise<{ projectId: string } | undefined>
   findArtifactSessions?(
     artifactId: string
   ): Promise<Array<{ projectId: string; sessionId: string }>>
+  projectFiles?: {
+    listFiles(request: ListProjectFilesRequest): Promise<ProjectFilesPage>
+    readFile(request: ReadProjectFileRequest): Promise<ReadProjectFileResult>
+  }
   specialists: {
     resolve(reference: string): Promise<{ id: string }>
   }

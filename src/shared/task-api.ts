@@ -351,6 +351,8 @@ export type TaskSessionSummary = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  /** Durable Session revision used for archive/restore compare-and-set updates. */
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -472,6 +474,7 @@ export type AcquiredTaskArtifact = {
 }
 
 export type TaskApiErrorCode =
+  | 'unsupported_capability'
   | 'notebook_setup_failed'
   | 'notebook_runtime_unavailable'
   | 'notebook_continuation_expired'

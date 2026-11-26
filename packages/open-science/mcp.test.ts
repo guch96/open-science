@@ -81,6 +81,21 @@ it('exposes bounded Notebook history only through Research', async () => {
   )
 })
 
+it('exposes exact Project file discovery and reads only through Research', async () => {
+  const { client: core } = await groupedHarness(vi.fn(), 'core')
+  const { client: research } = await groupedHarness(vi.fn(), 'research')
+  const { client: literature } = await groupedHarness(vi.fn(), 'literature')
+  expect((await core.listTools()).tools.map((tool) => tool.name)).not.toEqual(
+    expect.arrayContaining(['list_project_files', 'read_project_file'])
+  )
+  expect((await research.listTools()).tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(['list_project_files', 'read_project_file'])
+  )
+  expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toEqual(
+    expect.arrayContaining(['list_project_files', 'read_project_file'])
+  )
+})
+
 it('does not report automatic package import readiness for an unknown MCP version', async () => {
   const { client } = await groupedHarness(vi.fn(), 'core', { version: 'unknown' })
   const result = await client.callTool({

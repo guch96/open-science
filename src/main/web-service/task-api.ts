@@ -34,6 +34,7 @@ import type {
   ManagedFileVersionIpcResult
 } from '../../shared/managed-file-versions'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import type { ReviewRunResult, ReviewWithChecks } from '../../shared/reviewer'
 import type {
   UpdateProjectSessionDefaultsRequest,
@@ -70,6 +71,11 @@ import type {
   UpdateDeviceCredentialRequest
 } from '../../shared/settings'
 import type {
+  ListProjectFilesRequest,
+  ReadProjectFileRequest,
+  ReadProjectFileResult
+} from '../../shared/project-files'
+import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
   SubmitTaskRunRequest,
@@ -92,6 +98,7 @@ import type {
   TaskSubmission,
   TaskSessionConfiguration,
   TaskSessionSummary,
+  UpdateSessionArchiveRequest,
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -140,6 +147,7 @@ import type {
 } from '../../shared/task-continuation'
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
+import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
 const log = createLogger('web-service:task-api')
@@ -155,6 +163,33 @@ const notebookContinuationRequest = z.strictObject({
 }) satisfies z.ZodType<TaskNotebookContinuationRequest>
 
 const notebookLanguage = z.enum(['python', 'r'])
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(z.string().trim().min(1).max(512)).max(1000).optional()
+  })
+  .optional()
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: z.string().trim().min(1) })
+])
+const projectFileListRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  collection: projectFileCollection,
+  search: projectFileSearch,
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100)
+})
+const projectFileReadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  source: projectFileSource,
+  sourceFileId: z.string().trim().min(1).max(512),
+  sourceVersionId: z.string().trim().min(1).max(512),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('register'),
@@ -446,7 +481,9 @@ class HeadlessTaskApi {
               ? 'projects:update'
               : 'projects:update-session-defaults',
             request
-          ) as Promise<Project>
+          ) as Promise<Project>,
+        updateArchive: (request) =>
+          this.invoke('projects:update-archive', request) as Promise<Project>
       },
       sessions: {
         findArtifact: async (artifactId) => {
@@ -491,6 +528,8 @@ class HeadlessTaskApi {
             session,
             expectedRevision
           ) as Promise<PersistedChatSession>,
+        updateArchive: (request) =>
+          this.invoke('sessions:update-archive', request) as Promise<PersistedChatSession>,
         setDelegationPolicy: async (projectId, sessionId, policy) => {
           await this.invoke('sessions:set-delegation-policy', projectId, sessionId, policy)
         }
@@ -728,8 +767,31 @@ class HeadlessTaskApi {
     return this.callerContexts.run(context, operation)
   }
 
-  listProjects(): Promise<TaskProject[]> {
-    return this.runner.listProjects()
+  listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    return this.runner.listProjects(options)
+  }
+
+  listProjectFiles(request: unknown) {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply a valid Project Files collection and page.'
+      )
+    return projectFiles.listFiles(parsed.data as ListProjectFilesRequest)
+  }
+
+  readProjectFile(request: unknown): Promise<ReadProjectFileResult> {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileReadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Supply an exact Project file version.')
+    return projectFiles.readFile(parsed.data as ReadProjectFileRequest)
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
@@ -979,8 +1041,19 @@ class HeadlessTaskApi {
     return this.runner.updateProject(projectId, request)
   }
 
-  listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
-    return this.runner.listSessions(projectId)
+  updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    return this.runner.updateProjectArchive(request)
+  }
+
+  listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
+    return this.runner.listSessions(projectId, options)
+  }
+
+  updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    return this.runner.updateSessionArchive(request)
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {

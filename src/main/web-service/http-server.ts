@@ -59,6 +59,7 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { ListProjectFilesRequest, ReadProjectFileRequest } from '../../shared/project-files'
 import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
@@ -194,7 +195,9 @@ type WebServerOptions = {
     | 'listProjects'
     | 'createProject'
     | 'updateProject'
+    | 'updateProjectArchive'
     | 'listSessions'
+    | 'updateSessionArchive'
     | 'getSession'
     | 'startRun'
     | 'getRun'
@@ -227,6 +230,8 @@ type WebServerOptions = {
         | 'getSessionConfiguration'
         | 'listSessionBranches'
         | 'listSessionHistory'
+        | 'listProjectFiles'
+        | 'readProjectFile'
         | 'switchSessionBranch'
         | 'listNotebookRuns'
         | 'getNotebookRun'
@@ -1365,7 +1370,11 @@ const handleTaskApiRequest = async (
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
-        reply(200, { data: await tasks.listProjects() })
+        reply(200, {
+          data: await tasks.listProjects({
+            includeArchived: url.searchParams.get('includeArchived') === 'true'
+          })
+        })
         return true
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'POST') {
@@ -1425,6 +1434,54 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const projectFilesMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files$/)
+      if (projectFilesMatch && request.method === 'GET' && tasks.listProjectFiles) {
+        const projectId = decodeURIComponent(projectFilesMatch[1])
+        const collectionKind = url.searchParams.get('collection') ?? 'all'
+        const sessionId = url.searchParams.get('sessionId') ?? undefined
+        const collection =
+          collectionKind === 'all'
+            ? { kind: 'all' as const }
+            : collectionKind === 'uploads'
+              ? { kind: 'uploads' as const }
+              : collectionKind === 'sessionArtifacts' && sessionId
+                ? { kind: 'sessionArtifacts' as const, sessionId }
+                : ({ kind: collectionKind } as ListProjectFilesRequest['collection'])
+        const limitValue = url.searchParams.get('limit')
+        const limit =
+          limitValue === null ? 20 : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+        const cursor = url.searchParams.get('cursor') ?? undefined
+        const filenameContains = url.searchParams.get('filenameContains') ?? undefined
+        const search = filenameContains === undefined ? undefined : { filenameContains }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            projectId,
+            collection,
+            ...(search ? { search } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit
+          } satisfies ListProjectFilesRequest)
+        })
+        return true
+      }
+      const projectFileReadMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files\/read$/)
+      if (projectFileReadMatch && request.method === 'POST' && tasks.readProjectFile) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<ReadProjectFileRequest, 'projectId'>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.readProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileReadMatch[1])
+          } satisfies ReadProjectFileRequest)
+        })
+        return true
+      }
       const projectMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)$/)
       if (projectMatch && request.method === 'PATCH') {
         const body = (await readJsonBody(
@@ -1439,10 +1496,32 @@ const handleTaskApiRequest = async (
         })
         return true
       }
-      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+      const projectArchiveMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/archive$/)
+      if (projectArchiveMatch && request.method === 'PATCH' && tasks.updateProjectArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
-          data: await tasks.listSessions(url.searchParams.get('project') ?? undefined)
+          data: await tasks.updateProjectArchive({
+            id: decodeURIComponent(projectArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedArchiveRevision: body.expectedArchiveRevision as number
+          })
+        })
+        return true
+      }
+      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('project') ?? undefined
+        const includeArchived = url.searchParams.get('includeArchived') === 'true'
+        reply(200, {
+          data: includeArchived
+            ? await tasks.listSessions(projectId, { includeArchived: true })
+            : await tasks.listSessions(projectId)
         })
         return true
       }
@@ -1899,6 +1978,25 @@ const handleTaskApiRequest = async (
             decodeURIComponent(sessionMatch[1]),
             url.searchParams.get('project') ?? undefined
           )
+        })
+        return true
+      }
+      const sessionArchiveMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/archive$/)
+      if (sessionArchiveMatch && request.method === 'PATCH' && tasks.updateSessionArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.updateSessionArchive({
+            projectId: body.projectId as string,
+            sessionId: decodeURIComponent(sessionArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedRevision: body.expectedRevision as number
+          })
         })
         return true
       }
