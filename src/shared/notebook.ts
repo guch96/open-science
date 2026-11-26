@@ -818,6 +818,10 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Main-owned root execution captured at RPC admission; public adapters strip it.
   rootExecutionId?: string
   sessionId: string
+  // External Task callers bind execution and later lookup to the active message branch. The
+  // backend verifies this value against the Session graph; it is never treated as trusted frame
+  // provenance.
+  branchId?: string
   workspaceCwd: string
   provenanceContext?: NotebookRunProvenanceContext
   // Injected only by the authenticated local RPC bridge. Public/renderer adapters strip it.

@@ -270,6 +270,22 @@ export class OpenScienceClient {
     })
   }
 
+  executeNotebook(requestId, input, options) {
+    return this.request(`/api/v1/notebook-executions/${encodeURIComponent(requestId)}`, {
+      ...options,
+      method: 'PUT',
+      body: input
+    })
+  }
+
+  getNotebookRun(requestId, { projectId, sessionId, branchId, ...options } = {}) {
+    const query = new URLSearchParams({ projectId, sessionId, branchId })
+    return this.request(
+      `/api/v1/notebook-runs/${encodeURIComponent(requestId)}?${query.toString()}`,
+      { ...options, method: 'GET' }
+    )
+  }
+
   startNotebookEnvironmentOperation({ language, operationId, action }, options) {
     return this.request(
       `/api/v1/notebook-environment/operations/${encodeURIComponent(operationId)}`,

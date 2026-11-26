@@ -258,6 +258,8 @@ type WebServerOptions = {
         | 'startNotebookEnvironmentOperation'
         | 'getNotebookEnvironmentOperation'
         | 'cancelNotebookEnvironmentOperation'
+        | 'executeNotebook'
+        | 'getNotebookRun'
         | 'installCli'
         | 'listRuntimes'
       >
@@ -1250,6 +1252,41 @@ const handleTaskApiRequest = async (
           reply(200, { data: await tasks.configureNotebookRuntime(body) })
           return true
         }
+      }
+      const notebookExecutionMatch = url.pathname.match(/^\/api\/v1\/notebook-executions\/([^/]+)$/)
+      if (notebookExecutionMatch && request.method === 'PUT' && tasks.executeNotebook) {
+        const body = await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(202, {
+          data: await tasks.executeNotebook(decodeURIComponent(notebookExecutionMatch[1]), body)
+        })
+        return true
+      }
+      const notebookRunMatch = url.pathname.match(/^\/api\/v1\/notebook-runs\/([^/]+)$/)
+      if (notebookRunMatch && request.method === 'GET' && tasks.getNotebookRun) {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('projectId')
+        const sessionId = url.searchParams.get('sessionId')
+        const branchId = url.searchParams.get('branchId')
+        if (!projectId || !sessionId || !branchId)
+          throw new TaskApiError(
+            'invalid_request',
+            'Notebook run lookup requires projectId, sessionId and branchId.'
+          )
+        reply(200, {
+          data: await tasks.getNotebookRun({
+            projectId,
+            sessionId,
+            branchId,
+            requestId: decodeURIComponent(notebookRunMatch[1])
+          })
+        })
+        return true
       }
       const environmentOperation = url.pathname.match(
         /^\/api\/v1\/notebook-environment\/operations\/([A-Za-z0-9_-]{1,128})$/
@@ -2289,6 +2326,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookContinuation?.()
                     ? ['notebook-continuation']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.executeNotebook &&
+                  options.tasks.getNotebookRun
+                    ? ['notebook-execution']
                     : []),
                   ...(options.tasks.doctor ? ['doctor'] : []),
                   ...(!externalAuthorization && options.tasks.bootstrap

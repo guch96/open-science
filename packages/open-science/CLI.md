@@ -1424,6 +1424,8 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 | `list_notebook_runtimes`                | List interpreter IDs, sources, and readiness by language  |
 | `register_notebook_interpreter`         | Probe an existing interpreter selected by the user        |
 | `enable_notebook_runtime`               | Enable a specific runnable interpreter                    |
+| `execute_notebook`                      | Execute Python/R code with a durable request ID           |
+| `get_notebook_run`                      | Read an exact Notebook execution by request ID            |
 | `list_projects`                         | List projects and IDs                                     |
 | `update_project_archive`                | Archive or restore a Project with `archiveRevision`       |
 | `create_project`                        | Create a persistent project                               |
