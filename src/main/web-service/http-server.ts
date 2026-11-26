@@ -3,9 +3,10 @@ import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfe
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { extname, resolve, sep } from 'node:path'
+import { extname, isAbsolute, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -44,6 +45,7 @@ import type {
   UpdateProjectSessionDefaultsRequest,
   UpdateSessionConfigurationRequest
 } from '../../shared/session-configuration'
+import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
 import { PlanCommandError } from '../../shared/session-plan/contract'
 import type {
   TaskInteractionScope,
@@ -118,6 +120,30 @@ const STATIC_RESPONSE_SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer'
 } as const
+
+const importReadinessRequest = z.strictObject({
+  sourcePath: z
+    .string()
+    .min(1)
+    .max(32768)
+    .regex(/\.science$/i)
+    .refine((path) => isAbsolute(path) && !path.includes('\0'))
+})
+
+async function isReadableSessionPackage(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false
+    const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    try {
+      const metadata = await file.stat()
+      return metadata.isFile() && metadata.size <= PACKAGE_MAX_BYTES
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return false
+  }
+}
 
 // Remote Browser access is an application session, not authority over native host lifecycle and
 // shell integration. The catalog keeps that authority decision aligned with renderer installation.
@@ -2058,7 +2084,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? ['agent-package-operations', 'agent-package-fork']
               : []),
             ...(auth.localBearer && rpcChannels.includes('sessions:package-operation')
-              ? ['agent-package-import', 'agent-sensitive-export-review']
+              ? [
+                  'agent-package-import',
+                  'agent-package-import-readiness',
+                  'agent-sensitive-export-review'
+                ]
               : [])
           ],
           rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
@@ -2089,6 +2119,59 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         response.once('finish', scheduleShutdown)
         response.once('close', scheduleShutdown)
         json(response, 202, { ok: true })
+        return
+      }
+
+      if (
+        url.pathname === '/api/v1/session-package/import-readiness' &&
+        request.method === 'POST'
+      ) {
+        if (!auth.localBearer) {
+          json(response, 403, {
+            error: {
+              code: 'forbidden',
+              message: 'Checking a local package path requires local CLI or MCP access.'
+            }
+          })
+          return
+        }
+        if (
+          !options.applicationCommands.localWeb
+            .commandNames()
+            .includes('sessions:package-operation')
+        ) {
+          json(response, 404, {
+            error: { code: 'not_found', message: 'Package import is unavailable.' }
+          })
+          return
+        }
+        let body: unknown
+        try {
+          body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+        } catch (error) {
+          const exceeded = error instanceof RequestBodyBudgetExceededError
+          json(response, exceeded ? (error.dimension === 'request' ? 413 : 429) : 400, {
+            error: {
+              code: 'invalid_request',
+              message: exceeded ? error.message : 'Expected an absolute .science path.'
+            }
+          })
+          return
+        }
+        const requestBody = importReadinessRequest.safeParse(body)
+        if (!requestBody.success) {
+          json(response, 400, {
+            error: { code: 'invalid_request', message: 'Expected an absolute .science path.' }
+          })
+          return
+        }
+        const sourceReadable = await isReadableSessionPackage(requestBody.data.sourcePath)
+        json(response, 200, { data: { profile: options.bootstrap.configRoot, sourceReadable } })
         return
       }
 

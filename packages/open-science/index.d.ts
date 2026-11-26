@@ -1180,6 +1180,10 @@ export class OpenScienceClient {
     correlationId: string,
     options?: RequestOptions
   ): Promise<PackageOperation>
+  checkAgentPackageSource(
+    sourcePath: string,
+    options?: RequestOptions
+  ): Promise<{ profile: string; sourceReadable: boolean }>
   importSessionPackage(
     target: { projectId?: string; projectName?: string },
     sourcePath: string,
