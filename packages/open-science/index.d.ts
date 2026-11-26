@@ -1184,6 +1184,16 @@ export class OpenScienceClient {
     options?: RequestOptions
   ): Promise<Session>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
+  getSessionUrl(
+    request: { projectId: string; sessionId: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    url: string
+    access: 'local'
+    requiresLogin: boolean
+  }>
   listSessionBranches(
     request: { projectId: string; sessionId: string; cursor?: string; limit?: number },
     options?: RequestOptions

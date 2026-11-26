@@ -2063,6 +2063,28 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const sessionUrlMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/url$/)
+      if (sessionUrlMatch && request.method === 'GET' && tasks.getSession) {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('projectId')
+        if (!projectId)
+          throw new TaskApiError('invalid_request', 'Project ID is required for a Session URL.')
+        const sessionId = decodeURIComponent(sessionUrlMatch[1])
+        const session = await tasks.getSession(sessionId, projectId)
+        const target = new URL(`http://${request.headers.host ?? '127.0.0.1'}/`)
+        target.searchParams.set('project', projectId)
+        target.searchParams.set('session', session.id)
+        reply(200, {
+          data: {
+            projectId,
+            sessionId: session.id,
+            url: target.toString(),
+            access: 'local',
+            requiresLogin: true
+          }
+        })
+        return true
+      }
       const sessionMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)$/)
       if (sessionMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)

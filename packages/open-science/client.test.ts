@@ -52,6 +52,26 @@ afterEach(async () => {
 })
 
 describe('OpenScienceClient', () => {
+  it('builds a token-free Session URL request scoped to the Project', async () => {
+    const fetch = vi.fn(async () =>
+      response(200, {
+        data: {
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+          access: 'local',
+          requiresLogin: true
+        }
+      })
+    )
+    const client = new OpenScienceClient({ baseUrl: 'http://localhost', token: 'test', fetch })
+    await client.getSessionUrl({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost/api/v1/sessions/session-1/url?projectId=project-1',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
+
   it('uses the scoped Notebook resource endpoints', async () => {
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes('/notebook-resources') && init?.method === 'POST')
@@ -271,10 +291,17 @@ describe('OpenScienceClient', () => {
         'listSessionBranches',
         'listSessionHistory',
         'listNotebookRuns',
+        'executeNotebook',
+        'getNotebookResources',
         'getNotebookRun',
+        'getSessionUrl',
+        'getNotebookRunDetail',
+        'releaseNotebookResources',
         'switchSessionBranch',
         'getSession',
         'getSessionConfiguration',
+        'updateProjectArchive',
+        'updateSessionArchive',
         'updateSessionConfiguration',
         'callRpc',
         'exportSessionPackage',

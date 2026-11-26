@@ -350,6 +350,14 @@ registerResource(
     client.getSession(sessionId, { ...options, projectId })
 )
 registerResource(
+  'get_session_url',
+  'discovery',
+  'Return a local browser URL for one Project Session after validating that the Session belongs to the Project. The default URL contains no authentication token; the browser may still require the local login cookie or an explicit local login step.',
+  { projectId, sessionId },
+  read,
+  (client, args, options) => client.getSessionUrl(args, options)
+)
+registerResource(
   'execute_notebook',
   'research',
   'Execute bounded Python or R code in the current writable Notebook kernel. The requestId is durable and idempotent: save it before calling, and query get_notebook_run after a timeout or disconnect. Imported read-only Sessions must be Forked first; this call never accepts a working directory or trusted provenance from the caller.',

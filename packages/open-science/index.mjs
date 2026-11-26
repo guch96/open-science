@@ -477,6 +477,14 @@ export class OpenScienceClient {
     return this.#readSessionResource(sessionId, '', options)
   }
 
+  getSessionUrl({ projectId, sessionId }, options) {
+    const query = new URLSearchParams({ projectId })
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/url?${query.toString()}`,
+      options
+    )
+  }
+
   listSessionBranches(request, options) {
     return this.#readSessionHistoryPage('branches', request, options)
   }

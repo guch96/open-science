@@ -85,6 +85,7 @@ Commands:
   run wait <run-id> | --request-id <request-id> [--timeout-ms <ms>]
   run cancel <run-id>
   session status <session-id>
+  url [--project <project-id> --session <session-id>]
   session config show <session-id>
   session config update <session-id> --revision <number> [session options]
   session fork <session-id> --project <id-or-name>
@@ -970,6 +971,7 @@ const DEFAULT_DEPS = {
   readWebToken: (configRoot) => readWebToken(configRoot),
   isAlive: isProcessAlive,
   fetch: (input, init) => fetch(input, init),
+  connect: (options) => connectToOpenScience(options),
   sleep,
   now: () => Date.now(),
   log: (...args) => console.log(...args),
@@ -1382,6 +1384,17 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
 export const urlCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
   if (!(await healthCheck(state, deps))) throw new Error('Open-Science is not running.')
+  if (options.project || options.session) {
+    if (!options.project || !options.session)
+      throw new CliUsageError('--project and --session must be supplied together.')
+    const client = await deps.connect({ configRoot: state.configRoot })
+    const result = await client.getSessionUrl({
+      projectId: options.project,
+      sessionId: options.session
+    })
+    deps.log(result.url)
+    return result
+  }
   deps.log(await authenticatedUrl(state, deps))
 }
 
