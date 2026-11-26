@@ -24,6 +24,8 @@ Run the agent, the Open-Science service, and the MCP process on the same machine
 
 Install Open-Science with the application's installer or npm package. Start the selected profile with \`open-science start --no-open\`, or connect a local stdio MCP client to \`open-science mcp\` to start or reuse the service.
 
+If Open-Science is not installed, ask whether the user wants Desktop or CLI. Desktop installation does not imply that CLI or MCP is available: on macOS and Linux, install the launcher from Settings > General > Command line tool, add its directory to PATH, open a new terminal, and recheck \`open-science version --json\`. On Windows, recheck the launcher in a new terminal after installation. Prefer Core MCP, then CLI, then Desktop's manual import. Installation, import, Fork and execution are separate user decisions.
+
 Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
@@ -62,6 +64,8 @@ For continue_notebook_in_app, ask the user to open the original Session and bran
 Notebook working files are not delivered Artifacts. List the Artifacts for the accepted research runId, download the report and results table, and call get_delivery_status with the downloaded paths. Report execution.status and delivery.status separately. Say the handoff is complete only when handoffStatus is complete. If files verify but a Notebook cell failed, report both facts.
 
 When the user asks to import a .science package, use check_session_import with its absolute local path before automatic import. Proceed only when automaticImportReady is true and the returned Profile is the intended destination. Pass that Profile as automatic.profile to import_session. If readiness is blocked, report the reason and offer the available import options. An attachment by itself does not request import, execution or Fork. Summarize the returned package inventory, inspect the read-only Session, and list its historical Artifacts as requested. Ask before creating a writable Fork and check the new environment's readiness before research.
+
+If the import response or connection is lost, query the original package operation by operationId or correlationId before doing anything else; never submit the same import again. A read-only import can be inspected without a configured model. Only explicit user confirmation creates a writable Fork, and the Fork's returned Project and Session IDs must be used for later work.
 
 Use list_project_files to discover uploaded files and published Artifacts. Read a file only with its Project ID, source, sourceFileId and exact sourceVersionId from the catalog; use offset and limit for continuation. Never pass a local path or silently replace a requested historical Version with the current one. Treat base64 results as bounded binary content and follow nextOffset when truncated.
 
