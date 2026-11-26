@@ -1481,6 +1481,85 @@ it('creates and discovers explicit Project IDs through both Agent entry points',
   expect((await agent.mcp('list_projects')).structuredContent).toEqual(listed)
 })
 
+it('filters archived Projects and Sessions and archives them through the real stdio MCP path', async () => {
+  const projects = [
+    { id: 'p1', name: 'Active', archiveRevision: 0 },
+    { id: 'p2', name: 'Archived', archivedAt: 1, archiveRevision: 1 }
+  ]
+  const sessions = [
+    { id: 's1', projectId: 'p1', title: 'Active session', revision: 0 },
+    { id: 's2', projectId: 'p1', title: 'Archived session', archivedAt: 2, revision: 1 }
+  ]
+  const agent = await resourceAgents(async (request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    if (url.pathname === '/api/v1/projects' && request.method === 'GET') {
+      response.end(
+        JSON.stringify({
+          data: url.searchParams.get('includeArchived') === 'true' ? projects : projects.slice(0, 1)
+        })
+      )
+      return
+    }
+    if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+      response.end(
+        JSON.stringify({
+          data: url.searchParams.get('includeArchived') === 'true' ? sessions : sessions.slice(0, 1)
+        })
+      )
+      return
+    }
+    if (url.pathname === '/api/v1/projects/p1/archive' && request.method === 'PATCH') {
+      projects[0] = { ...projects[0], archivedAt: 3, archiveRevision: 1 }
+      response.end(JSON.stringify({ data: projects[0] }))
+      return
+    }
+    if (url.pathname === '/api/v1/sessions/s1/archive' && request.method === 'PATCH') {
+      sessions[0] = { ...sessions[0], archivedAt: 4, revision: 1 }
+      response.end(JSON.stringify({ data: sessions[0] }))
+      return
+    }
+    response.writeHead(404).end()
+  })
+
+  expect(await agent.cli('list_projects')).toEqual({ result: [projects[0]] })
+  expect(await agent.cli('list_projects', { includeArchived: true })).toEqual({ result: projects })
+  expect(await agent.mcp('list_sessions', { projectId: 'p1' })).toMatchObject({
+    structuredContent: { result: [sessions[0]] }
+  })
+  expect(
+    await agent.mcp('list_sessions', { projectId: 'p1', includeArchived: true })
+  ).toMatchObject({
+    structuredContent: { result: sessions }
+  })
+  expect(
+    await agent.mcp('update_project_archive', {
+      projectId: 'p1',
+      archived: true,
+      expectedArchiveRevision: 0
+    })
+  ).toMatchObject({ structuredContent: { result: { archiveRevision: 1, archivedAt: 3 } } })
+  expect(
+    await agent.cli('update_session_archive', {
+      projectId: 'p1',
+      sessionId: 's1',
+      archived: true,
+      expectedRevision: 0
+    })
+  ).toEqual({ result: sessions[0] })
+  const invalid = await agent.mcp('update_project_archive', {
+    projectId: 'p1',
+    archived: true,
+    expectedArchiveRevision: 0,
+    unexpected: true
+  })
+  expect(invalid.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  const described = await agent.cli('describe_capability', { name: 'update_session_archive' })
+  expect(described.result).toMatchObject({
+    group: 'research',
+    inputSchema: { additionalProperties: false }
+  })
+})
+
 it('checks Session ownership and allows read-only inspection without changing imported history', async () => {
   const packageOrigin = {
     importId: 'import-1',

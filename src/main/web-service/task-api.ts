@@ -34,6 +34,7 @@ import type {
   ManagedFileVersionIpcResult
 } from '../../shared/managed-file-versions'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import type { ReviewRunResult, ReviewWithChecks } from '../../shared/reviewer'
 import type {
   UpdateProjectSessionDefaultsRequest,
@@ -95,6 +96,7 @@ import type {
   TaskSubmission,
   TaskSessionConfiguration,
   TaskSessionSummary,
+  UpdateSessionArchiveRequest,
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -124,6 +126,7 @@ import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
 import type { TaskRunJournal } from '../tasks/task-run-journal'
 import { listSessionBranches, listSessionHistory } from '../tasks/session-history'
+import type { SwitchSessionBranchResult } from '../tasks/session-branch'
 import {
   TaskRunner,
   TaskRunnerError,
@@ -456,7 +459,9 @@ class HeadlessTaskApi {
               ? 'projects:update'
               : 'projects:update-session-defaults',
             request
-          ) as Promise<Project>
+          ) as Promise<Project>,
+        updateArchive: (request) =>
+          this.invoke('projects:update-archive', request) as Promise<Project>
       },
       sessions: {
         findArtifact: async (artifactId) => {
@@ -478,8 +483,12 @@ class HeadlessTaskApi {
         },
         get: (request) =>
           this.invoke('sessions:load-one', request) as Promise<PersistedChatSession | undefined>,
-        save: async (session) => {
-          return this.invoke('sessions:save-session', session) as Promise<PersistedChatSession>
+        save: async (session, options) => {
+          return (
+            options === undefined
+              ? this.invoke('sessions:save-session', session)
+              : this.invoke('sessions:save-session', session, options)
+          ) as Promise<PersistedChatSession>
         },
         bindSession: (request) =>
           this.invoke('sessions:bind-task-session', request) as Promise<PersistedChatSession>,
@@ -497,6 +506,8 @@ class HeadlessTaskApi {
             session,
             expectedRevision
           ) as Promise<PersistedChatSession>,
+        updateArchive: (request) =>
+          this.invoke('sessions:update-archive', request) as Promise<PersistedChatSession>,
         setDelegationPolicy: async (projectId, sessionId, policy) => {
           await this.invoke('sessions:set-delegation-policy', projectId, sessionId, policy)
         }
@@ -734,8 +745,8 @@ class HeadlessTaskApi {
     return this.callerContexts.run(context, operation)
   }
 
-  listProjects(): Promise<TaskProject[]> {
-    return this.runner.listProjects()
+  listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    return this.runner.listProjects(options)
   }
 
   listProjectFiles(request: unknown) {
@@ -1008,8 +1019,19 @@ class HeadlessTaskApi {
     return this.runner.updateProject(projectId, request)
   }
 
-  listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
-    return this.runner.listSessions(projectId)
+  updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    return this.runner.updateProjectArchive(request)
+  }
+
+  listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
+    return this.runner.listSessions(projectId, options)
+  }
+
+  updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    return this.runner.updateSessionArchive(request)
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {
@@ -1022,7 +1044,7 @@ class HeadlessTaskApi {
     })
   }
 
-  listSessionBranches(request: unknown) {
+  listSessionBranches(request: unknown): ReturnType<typeof listSessionBranches> {
     return listSessionBranches(
       (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
       this.historyServiceId,
@@ -1030,12 +1052,16 @@ class HeadlessTaskApi {
     )
   }
 
-  listSessionHistory(request: unknown) {
+  listSessionHistory(request: unknown): ReturnType<typeof listSessionHistory> {
     return listSessionHistory(
       (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
       this.historyServiceId,
       request
     )
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return this.runner.switchSessionBranch(request)
   }
 
   getSessionConfiguration(

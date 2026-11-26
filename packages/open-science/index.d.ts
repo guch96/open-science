@@ -542,6 +542,8 @@ export type Project = {
   description: string
   hasAgentContext: boolean
   isExample: boolean
+  archivedAt?: number
+  archiveRevision?: number
   createdAt: number
   updatedAt: number
 }
@@ -873,6 +875,7 @@ export type Session = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -1068,7 +1071,7 @@ export class OpenScienceClient {
     request: { displayName?: string; secret?: string },
     options?: RequestOptions
   ): Promise<CredentialsSnapshot>
-  listProjects(options?: RequestOptions): Promise<Project[]>
+  listProjects(options?: RequestOptions & { includeArchived?: boolean }): Promise<Project[]>
   listProjectFiles(
     request: {
       projectId: string
@@ -1109,6 +1112,11 @@ export class OpenScienceClient {
     },
     options?: RequestOptions
   ): Promise<Project>
+  updateProjectArchive(
+    projectId: string,
+    request: { archived: boolean; expectedArchiveRevision: number },
+    options?: RequestOptions
+  ): Promise<Project>
   getProjectSessionDefaults(
     projectId: string,
     options?: RequestOptions
@@ -1130,7 +1138,15 @@ export class OpenScienceClient {
     },
     options?: RequestOptions
   ): ReturnType<OpenScienceClient['getProjectSessionDefaults']>
-  listSessions(projectId?: string, options?: RequestOptions): Promise<Session[]>
+  listSessions(
+    projectId?: string,
+    options?: RequestOptions & { includeArchived?: boolean }
+  ): Promise<Session[]>
+  updateSessionArchive(
+    sessionId: string,
+    request: { projectId: string; archived: boolean; expectedRevision: number },
+    options?: RequestOptions
+  ): Promise<Session>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
   listSessionBranches(
     request: { projectId: string; sessionId: string; cursor?: string; limit?: number },
@@ -1173,6 +1189,25 @@ export class OpenScienceClient {
       truncated: boolean
     }>
     beforeCursor?: string
+  }>
+  switchSessionBranch(
+    request: {
+      projectId: string
+      sessionId: string
+      frameId: string
+      branchId: string
+      previousBranchId: string
+      expectedRevision: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    frameId: string
+    branchId: string
+    previousBranchId: string
+    revision: number
+    changed: boolean
   }>
   getSessionConfiguration(
     sessionId: string,

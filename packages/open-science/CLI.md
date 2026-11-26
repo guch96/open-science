@@ -1401,6 +1401,11 @@ Read the Markdown resource `openscience://agent/guide` or call `get_agent_guide`
 does not expose resources. The full local workflow requires the external Agent, MCP process, and
 service on the same machine with access to the input and delivery files.
 
+To switch a branch, call `list_session_branches` first and pass its `activeFrameId`,
+`activeBranchId`, and `revision` to `switch_session_branch` as `frameId`, `previousBranchId`,
+and `expectedRevision`. The operation only changes a writable idle Session; imported read-only
+Sessions, active work, stale revisions, and changed selections are rejected without a write.
+
 | Tool                                    | Purpose                                                   |
 | --------------------------------------- | --------------------------------------------------------- |
 | `doctor`                                | Check Agent and Python/R Notebook readiness               |
@@ -1418,16 +1423,19 @@ service on the same machine with access to the input and delivery files.
 | `register_notebook_interpreter`         | Probe an existing interpreter selected by the user        |
 | `enable_notebook_runtime`               | Enable a specific runnable interpreter                    |
 | `list_projects`                         | List projects and IDs                                     |
+| `update_project_archive`                | Archive or restore a Project with `archiveRevision`       |
 | `create_project`                        | Create a persistent project                               |
 | `update_project`                        | Update project metadata and Agent Context                 |
 | `get_project_session_defaults`          | Read defaults for new Sessions and the Project revision   |
 | `update_project_session_defaults`       | Update defaults for new Sessions                          |
 | `list_sessions`                         | List sessions, optionally by project                      |
+| `update_session_archive`                | Archive or restore a Session with `revision`              |
 | `get_session`                           | Read Session status and import or Fork provenance         |
 | `list_project_files`                    | List Project uploads and published Artifacts              |
 | `read_project_file`                     | Read a bounded range of one exact file Version            |
 | `list_session_branches`                 | List Frame and Message Branch selections for a Session    |
 | `list_session_history`                  | Read a bounded page of one Message Branch history         |
+| `switch_session_branch`                 | Persistently select a branch in a writable Session        |
 | `get_session_configuration`             | Read session configuration and revision                   |
 | `update_session_configuration`          | Update settings with `expectedRevision`                   |
 | `start_run`                             | Submit research under a caller-supplied request ID        |
@@ -1465,6 +1473,14 @@ service on the same machine with access to the input and delivery files.
 | `update_collection_items`               | Add or remove records in a collection                     |
 | `set_reading_status`                    | Set unread, reading, or read                              |
 | `set_literature_lifecycle`              | Move records to the trash or restore them                 |
+
+`list_projects` and `list_sessions` hide archived objects by default. Pass
+`{"includeArchived": true}` when locating a Project or Session to restore. Archive and restore
+operations require the revision returned by the corresponding read: use
+`update_project_archive` with `projectId`, `archived`, and `expectedArchiveRevision`, or
+`update_session_archive` with `projectId`, `sessionId`, `archived`, and `expectedRevision`.
+Stale revisions, active work, pending authorization, and imported read-only Sessions are rejected;
+read the latest object before retrying.
 
 Generate and retain a `requestId` before calling `start_run` over MCP or `tools call`. Send
 `{ "requestId": "analysis-001", "projectId": "…", "prompt": "…" }`. The result is a durable

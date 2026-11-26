@@ -361,8 +361,9 @@ export class OpenScienceClient {
     })
   }
 
-  listProjects(options) {
-    return this.request('/api/v1/projects', options)
+  listProjects({ includeArchived, ...options } = {}) {
+    const query = includeArchived === true ? '?includeArchived=true' : ''
+    return this.request(`/api/v1/projects${query}`, options)
   }
 
   listProjectFiles(
@@ -417,6 +418,14 @@ export class OpenScienceClient {
     })
   }
 
+  updateProjectArchive(projectId, request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/archive`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
+  }
+
   getProjectSessionDefaults(projectId, options) {
     return this.request(
       `/api/v1/projects/${encodeURIComponent(projectId)}/session-defaults`,
@@ -432,9 +441,20 @@ export class OpenScienceClient {
     })
   }
 
-  listSessions(projectId, options) {
-    const query = projectId ? `?project=${encodeURIComponent(projectId)}` : ''
-    return this.request(`/api/v1/sessions${query}`, options)
+  listSessions(projectId, { includeArchived, ...options } = {}) {
+    const query = new URLSearchParams()
+    if (projectId) query.set('project', projectId)
+    if (includeArchived === true) query.set('includeArchived', 'true')
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return this.request(`/api/v1/sessions${suffix}`, options)
+  }
+
+  updateSessionArchive(sessionId, request, options) {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/archive`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
   }
 
   getSession(sessionId, options) {
@@ -447,6 +467,14 @@ export class OpenScienceClient {
 
   listSessionHistory(request, options) {
     return this.#readSessionHistoryPage('history', request, options)
+  }
+
+  switchSessionBranch({ sessionId, ...request }, options) {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/branch`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
   }
 
   async #readSessionHistoryPage(resource, { sessionId, projectId, ...fields }, options) {
