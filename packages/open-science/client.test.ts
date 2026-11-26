@@ -241,6 +241,8 @@ describe('OpenScienceClient', () => {
         'getProjectSessionDefaults',
         'updateProjectSessionDefaults',
         'listSessions',
+        'listSessionBranches',
+        'listSessionHistory',
         'getSession',
         'getSessionConfiguration',
         'updateSessionConfiguration',

@@ -118,6 +118,7 @@ import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
 import type { TaskRunJournal } from '../tasks/task-run-journal'
+import { listSessionBranches, listSessionHistory } from '../tasks/session-history'
 import {
   TaskRunner,
   TaskRunnerError,
@@ -398,6 +399,7 @@ const delegatedAttempt = (
 
 class HeadlessTaskApi {
   private readonly callerContexts = new AsyncLocalStorage<CallerContext>()
+  private readonly historyServiceId = randomUUID()
   private readonly commandClient = createApplicationCommandClient()
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
@@ -962,6 +964,22 @@ class HeadlessTaskApi {
       promptMessageId: session.activeRun?.promptMessageId ?? latestOutcomePrompt(session)?.id,
       includeSessionRefusal: true
     })
+  }
+
+  listSessionBranches(request: unknown) {
+    return listSessionBranches(
+      (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
+      this.historyServiceId,
+      request
+    )
+  }
+
+  listSessionHistory(request: unknown) {
+    return listSessionHistory(
+      (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
+      this.historyServiceId,
+      request
+    )
   }
 
   getSessionConfiguration(

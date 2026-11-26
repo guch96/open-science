@@ -409,6 +409,36 @@ export class OpenScienceClient {
     return this.#readSessionResource(sessionId, '', options)
   }
 
+  listSessionBranches(request, options) {
+    return this.#readSessionHistoryPage('branches', request, options)
+  }
+
+  listSessionHistory(request, options) {
+    return this.#readSessionHistoryPage('history', request, options)
+  }
+
+  async #readSessionHistoryPage(resource, { sessionId, projectId, ...fields }, options) {
+    const query = new URLSearchParams({ projectId })
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    const data = await this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/${resource}?${query}`,
+      options
+    )
+    if (
+      data?.projectId !== projectId ||
+      data.sessionId !== sessionId ||
+      (resource === 'history' && data.branchId !== fields.branchId)
+    ) {
+      throw new OpenScienceApiError('The page does not match the requested Session scope.', {
+        code: 'session_project_mismatch',
+        status: 409
+      })
+    }
+    return data
+  }
+
   getSessionConfiguration(sessionId, options) {
     return this.#readSessionResource(sessionId, '/config', options)
   }

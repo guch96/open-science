@@ -1073,6 +1073,48 @@ export class OpenScienceClient {
   ): ReturnType<OpenScienceClient['getProjectSessionDefaults']>
   listSessions(projectId?: string, options?: RequestOptions): Promise<Session[]>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
+  listSessionBranches(
+    request: { projectId: string; sessionId: string; cursor?: string; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    revision: number
+    activeFrameId: string
+    activeBranchId?: string
+    items: Array<{
+      frameId: string
+      branchId: string
+      kind?: 'root' | 'reviewer' | 'delegate' | 'compatibility'
+      active: boolean
+    }>
+    nextCursor?: string
+  }>
+  listSessionHistory(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      beforeCursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    frameId: string
+    branchId: string
+    revision: number
+    items: Array<{
+      id: string
+      role: 'user' | 'agent'
+      status: 'complete' | 'streaming' | 'error'
+      content: string
+      createdAt: number
+      truncated: boolean
+    }>
+    beforeCursor?: string
+  }>
   getSessionConfiguration(
     sessionId: string,
     options?: RequestOptions & { projectId?: string }
