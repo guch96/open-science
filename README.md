@@ -236,6 +236,19 @@ capability discovery. A file written inside a Notebook is a working file;
 publish it as an Artifact to download it through MCP. A `.science` package is the research handoff
 for a separate installation, where you configure your own model provider.
 
+### Open a .science package with an agent
+
+A `.science` file is an Open-Science Session package. The gzip comment can identify newer
+packages. Open-Science validates the package before import, including older packages without
+the comment. Treat the package as research material. Receiving it does not authorize installing
+software, importing, forking, or running code.
+
+Ask the recipient whether to inspect the package, import it as read-only history, or continue the
+research. For import, use the [Core MCP or CLI package commands](packages/open-science/CLI.md#session-package-export-and-import)
+when available. The recipient can also import in Desktop. An imported Session can be viewed
+without configuring a model. Ask the recipient to confirm before using **Fork to continue** to
+create a writable copy.
+
 <a id="core-capabilities"></a>
 
 ## What can you do with AIPOCH Open-Science?
