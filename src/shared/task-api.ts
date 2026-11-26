@@ -414,6 +414,7 @@ export type AcquiredTaskArtifact = {
 }
 
 export type TaskApiErrorCode =
+  | 'unsupported_capability'
   | 'notebook_setup_failed'
   | 'notebook_runtime_unavailable'
   | 'notebook_continuation_expired'

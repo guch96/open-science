@@ -59,6 +59,7 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { ListProjectFilesRequest, ReadProjectFileRequest } from '../../shared/project-files'
 import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
@@ -229,6 +230,8 @@ type WebServerOptions = {
         | 'getSessionConfiguration'
         | 'listSessionBranches'
         | 'listSessionHistory'
+        | 'listProjectFiles'
+        | 'readProjectFile'
         | 'switchSessionBranch'
         | 'updateSessionConfiguration'
         | 'listConnectors'
@@ -1426,6 +1429,54 @@ const handleTaskApiRequest = async (
             decodeURIComponent(projectSessionDefaultsMatch[1]),
             body
           )
+        })
+        return true
+      }
+      const projectFilesMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files$/)
+      if (projectFilesMatch && request.method === 'GET' && tasks.listProjectFiles) {
+        const projectId = decodeURIComponent(projectFilesMatch[1])
+        const collectionKind = url.searchParams.get('collection') ?? 'all'
+        const sessionId = url.searchParams.get('sessionId') ?? undefined
+        const collection =
+          collectionKind === 'all'
+            ? { kind: 'all' as const }
+            : collectionKind === 'uploads'
+              ? { kind: 'uploads' as const }
+              : collectionKind === 'sessionArtifacts' && sessionId
+                ? { kind: 'sessionArtifacts' as const, sessionId }
+                : ({ kind: collectionKind } as ListProjectFilesRequest['collection'])
+        const limitValue = url.searchParams.get('limit')
+        const limit =
+          limitValue === null ? 20 : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+        const cursor = url.searchParams.get('cursor') ?? undefined
+        const filenameContains = url.searchParams.get('filenameContains') ?? undefined
+        const search = filenameContains === undefined ? undefined : { filenameContains }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            projectId,
+            collection,
+            ...(search ? { search } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit
+          } satisfies ListProjectFilesRequest)
+        })
+        return true
+      }
+      const projectFileReadMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files\/read$/)
+      if (projectFileReadMatch && request.method === 'POST' && tasks.readProjectFile) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<ReadProjectFileRequest, 'projectId'>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.readProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileReadMatch[1])
+          } satisfies ReadProjectFileRequest)
         })
         return true
       }
