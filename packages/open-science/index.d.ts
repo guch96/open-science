@@ -1115,6 +1115,63 @@ export class OpenScienceClient {
     }>
     beforeCursor?: string
   }>
+  listNotebookRuns(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    items: Array<{
+      runId: string
+      cellId: string
+      source: 'agent' | 'user'
+      kernelKind: 'python' | 'r' | 'repl' | 'bash'
+      status: string
+      startedAt: number
+      endedAt?: number
+      messageBranchId?: string
+      hasOutput?: boolean
+      truncated?: boolean
+    }>
+    nextCursor?: string
+  }>
+  getNotebookRun(
+    request: { projectId: string; sessionId: string; branchId: string; runId: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    runId: string
+    cellId: string
+    source: 'agent' | 'user'
+    kernelKind: 'python' | 'r' | 'repl' | 'bash'
+    status: string
+    startedAt: number
+    endedAt?: number
+    script: string
+    scriptTruncated: boolean
+    stdout: string
+    stderr: string
+    traceback: string
+    outputReferences: Array<{
+      index: number
+      type: string
+      mimeTypes?: string[]
+      deferredImageTypes?: string[]
+      truncated?: boolean
+    }>
+    textTruncated: boolean
+    outputTruncated: boolean
+    truncated?: boolean
+  }>
   switchSessionBranch(
     request: {
       projectId: string
