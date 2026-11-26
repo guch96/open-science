@@ -11,6 +11,7 @@ import { openBrowser, providerTerminalAction, setupAction } from './agent-setup-
 import { capabilityBelongsToMcpGroup, mcpGroupForCapability } from './agent-mcp-groups.mjs'
 import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience } from './index.mjs'
+import { getServiceStatus, startService as startLocalService } from './service-control.mjs'
 
 export const agentGuideUri = 'openscience://agent/guide'
 export const agentGuide = `# Open-Science for external agents
@@ -18,6 +19,8 @@ export const agentGuide = `# Open-Science for external agents
 Run the agent, the Open-Science service, and the MCP process on the same machine with access to the input and delivery files. A remote service path is not a file the agent can read.
 
 Install Open-Science with the application's installer or npm package. Start the selected profile with \`open-science start --no-open\`, or connect a local stdio MCP client to \`open-science mcp\` to start or reuse the service.
+
+Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
 
@@ -500,6 +503,17 @@ const localDiscovery = (name, description, inputSchema, handler) => ({
   handler
 })
 
+const localCapability = (name, group, description, inputSchema, annotations, handler) => ({
+  name,
+  group,
+  description,
+  inputSchema,
+  annotations,
+  exposure: { cli: true, mcp: true },
+  local: true,
+  handler
+})
+
 const describe = (entry) => ({
   name: entry.name,
   group: entry.group,
@@ -929,6 +943,27 @@ const setupStatus = {
 }
 
 const definitions = [
+  localCapability(
+    'get_service_status',
+    'discovery',
+    'Read the selected local Profile service status without starting or waking the backend. Returns running, stopped, or unconfirmed with the observed instance identity.',
+    z.strictObject({}),
+    readOnly,
+    (_args, context) => getServiceStatus({ configRoot: context.configRoot, signal: context.signal })
+  ),
+  localCapability(
+    'start_service',
+    'setup',
+    'Explicitly start or reuse the selected local Profile service. Call only after the user requests startup; status checks never start the backend.',
+    z.strictObject({}),
+    { ...setupWrite, openWorldHint: false },
+    (_args, context) =>
+      startLocalService({
+        configRoot: context.configRoot,
+        signal: context.signal,
+        start: context.startService
+      })
+  ),
   localDiscovery(
     'list_capabilities',
     'List exposed capabilities by group. Optionally check the selected service for advertised support.',
@@ -1240,7 +1275,8 @@ export const invokeAgentCapability = async (
     mcpGroup,
     registryRoot,
     mcpVersion,
-    mcpCapabilityDigests
+    mcpCapabilityDigests,
+    startService
   }
 ) => {
   const entry = getCapability(name, exposure, mcpGroup)
@@ -1263,6 +1299,7 @@ export const invokeAgentCapability = async (
     mcpVersion,
     mcpCapabilityDigests,
     signal,
+    startService,
     hasCapability: (name) => isExposedHere(capabilities.get(name), exposure, mcpGroup),
     getClient: async (requestSignal = signal) => {
       requestSignal?.throwIfAborted()

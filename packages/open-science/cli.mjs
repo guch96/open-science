@@ -1648,6 +1648,22 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
       mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
     ])
   )
+  const startService = async (signal) => {
+    const { state } = await startCommand(
+      { configRoot: options.configRoot, open: false, port: 0, signal },
+      {
+        ...DEFAULT_DEPS,
+        log: () => {},
+        sleep: (ms) => delay(ms, undefined, { signal }),
+        fetch: (url, init) =>
+          fetch(url, {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+          })
+      }
+    )
+    return { configRoot: state.configRoot, state, started: true }
+  }
   const [operand] = positionals
   if (command === 'doctor') {
     const dependency = await deps.checkMcpDependency()
@@ -1687,7 +1703,8 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     configRoot: options.configRoot,
     connect: deps.connect,
     mcpVersion: version,
-    mcpCapabilityDigests
+    mcpCapabilityDigests,
+    startService
   })
   deps.log(JSON.stringify({ result: result ?? null }))
 }
@@ -2721,7 +2738,7 @@ export const runCli = async (argv = process.argv.slice(2)) => {
               })
           }
         )
-        return state.configRoot
+        return { configRoot: state.configRoot, state, started: true }
       }
     })
   } else if (command === 'init') await initCommand(options)

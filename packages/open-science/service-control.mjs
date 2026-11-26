@@ -1,0 +1,102 @@
+/* eslint-disable @typescript-eslint/explicit-function-return-type */
+
+import { findServiceState, readWebToken } from './config-root.mjs'
+
+const isAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+const serviceInstance = (state) => ({
+  pid: state.pid,
+  port: state.port,
+  ...(typeof state.generation === 'string' ? { generation: state.generation } : {}),
+  ...(typeof state.startedAt === 'string' ? { startedAt: state.startedAt } : {}),
+  ...(typeof state.appVersion === 'string' ? { appVersion: state.appVersion } : {})
+})
+
+const checkHealth = async (state, { fetch = globalThis.fetch, signal } = {}) => {
+  if (!fetch) throw new Error('A Fetch implementation is required.')
+  const token = await readWebToken(state.configRoot)
+  const response = await fetch(`http://127.0.0.1:${state.port}/api/bootstrap`, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(1500)])
+      : AbortSignal.timeout(1500),
+    redirect: 'error'
+  })
+  if (!response.ok) throw new Error(`Service health check failed (HTTP ${response.status}).`)
+  const bootstrap = await response.json()
+  if (bootstrap?.configRoot && bootstrap.configRoot !== state.configRoot)
+    throw new Error('The service reported a different Config Root.')
+  return bootstrap
+}
+
+export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
+  const state = await findServiceState({ override: configRoot })
+  if (!state)
+    return {
+      status: 'stopped',
+      profile: configRoot,
+      instance: null,
+      next: [{ action: 'start_service' }]
+    }
+
+  const instance = serviceInstance(state)
+  if (!isAlive(state.pid))
+    return {
+      status: 'stopped',
+      profile: state.configRoot,
+      instance,
+      reason: 'process_not_running',
+      next: [{ action: 'start_service' }]
+    }
+
+  try {
+    const bootstrap = await checkHealth(state, { fetch, signal })
+    return {
+      status: 'running',
+      profile: state.configRoot,
+      instance,
+      ...(typeof bootstrap?.version === 'string' ? { version: bootstrap.version } : {}),
+      ...(Array.isArray(bootstrap?.taskCapabilities)
+        ? { taskCapabilities: bootstrap.taskCapabilities }
+        : {})
+    }
+  } catch (error) {
+    return {
+      status: 'unconfirmed',
+      profile: state.configRoot,
+      instance,
+      reason: 'process_unreachable',
+      message: error instanceof Error ? error.message : String(error),
+      next: [{ action: 'get_service_status' }]
+    }
+  }
+}
+
+export const startService = async ({ configRoot, signal, start } = {}) => {
+  if (typeof start !== 'function') {
+    throw Object.assign(new Error('Explicit service startup is unavailable in this entry point.'), {
+      code: 'unsupported_capability'
+    })
+  }
+  const result = await start(signal)
+  const profile = typeof result === 'string' ? result : result?.configRoot
+  if (typeof profile !== 'string' || !profile)
+    throw new Error('Explicit startup did not return a service Profile.')
+  return {
+    status: 'running',
+    profile,
+    started: typeof result === 'object' ? result.started !== false : true,
+    ...(typeof result === 'object' && result?.state
+      ? { instance: serviceInstance(result.state) }
+      : {}),
+    next: [{ action: 'get_service_status' }]
+  }
+}

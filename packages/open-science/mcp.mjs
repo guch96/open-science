@@ -20,6 +20,7 @@ import {
   registerMcpGroup
 } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
+import { resolveConfigRoot } from './config-root.mjs'
 
 const logMcpDiagnostic = (message, error) => {
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
@@ -47,7 +48,8 @@ export const createResearchMcpServer = ({
   probe = connect,
   group,
   getRegistryRoot = () => configRoot,
-  beforeCall
+  beforeCall,
+  startService
 }) => {
   const server = new McpServer({ name: mcpServerName(group), version })
   const lifetime = new AbortController()
@@ -95,7 +97,8 @@ export const createResearchMcpServer = ({
         mcpGroup: group,
         registryRoot: getRegistryRoot(),
         mcpVersion: version,
-        mcpCapabilityDigests: capabilityDigests
+        mcpCapabilityDigests: capabilityDigests,
+        startService
       })
       return toolResult({ result: result ?? null })
     } catch (error) {
@@ -162,7 +165,9 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
       // An explicit profile is enough to register this MCP process. Do not wait for backend
       // startup here; the capability handler will start or reuse the service after dependency
       // checks. A profile-less legacy server still has to resolve its root first.
-      const root = configRoot ? Promise.resolve(configRoot) : serviceRoot()
+      // Registration and local lifecycle tools must remain available while the backend is
+      // stopped. A non-local capability still starts it through `connect` when explicitly called.
+      const root = configRoot ? Promise.resolve(configRoot) : Promise.resolve(resolveConfigRoot())
       ready = root
         .then((root) => ensureRegistration(root))
         .catch((error) => {
@@ -178,6 +183,7 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
     group,
     getRegistryRoot,
     beforeCall: group ? ensureReady : undefined,
+    startService,
     probe: connectToOpenScience,
     connect: async ({ signal }) => {
       const attempt = serviceRoot()
@@ -199,13 +205,11 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
     }
   })
   server.server.oninitialized = () => {
-    // Start the backend in the background, while sharing the registration promise with the
-    // first grouped tool call.
-    void serviceRoot()
-      .then(() => ensureReady())
-      .catch((error) =>
-        logMcpDiagnostic(`MCP ${group ?? 'legacy'} startup or registration failed`, error)
-      )
+    // Keep the handshake and grouped heartbeat independent from backend startup. The external
+    // Agent must call start_service explicitly when the selected Profile is stopped.
+    void ensureReady().catch((error) =>
+      logMcpDiagnostic(`MCP ${group ?? 'legacy'} registration failed`, error)
+    )
   }
   const transport = new StdioServerTransport()
   let closing

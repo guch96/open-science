@@ -51,6 +51,30 @@ async function groupedHarness(
   return { server, client }
 }
 
+it('exposes service lifecycle tools only through Core', async () => {
+  const { client: core } = await groupedHarness(vi.fn(), 'core')
+  const { client: research } = await groupedHarness(vi.fn(), 'research')
+  const { client: literature } = await groupedHarness(vi.fn(), 'literature')
+  expect((await core.listTools()).tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(['get_service_status', 'start_service'])
+  )
+  expect((await research.listTools()).tools.map((tool) => tool.name)).not.toEqual(
+    expect.arrayContaining(['get_service_status', 'start_service'])
+  )
+  expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toEqual(
+    expect.arrayContaining(['get_service_status', 'start_service'])
+  )
+})
+
+it('checks a stopped Profile without connecting to the service', async () => {
+  const { client } = await groupedHarness(vi.fn(), 'core', { configRoot: '/stopped-profile' })
+  const result = await client.callTool({ name: 'get_service_status', arguments: {} })
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    result: { status: 'stopped', profile: '/stopped-profile', instance: null }
+  })
+})
+
 it.each([
   ['core', 'doctor', 'get_setup_status', 'list_projects'],
   ['research', 'list_projects', 'get_run', 'search_literature'],
