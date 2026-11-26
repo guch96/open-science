@@ -278,7 +278,7 @@ export class OpenScienceClient {
     })
   }
 
-  getNotebookRun(requestId, { projectId, sessionId, branchId, ...options } = {}) {
+  getNotebookRun(requestId, { projectId, sessionId, branchId } = {}, options) {
     const query = new URLSearchParams({ projectId, sessionId, branchId })
     return this.request(
       `/api/v1/notebook-runs/${encodeURIComponent(requestId)}?${query.toString()}`,
@@ -496,11 +496,33 @@ export class OpenScienceClient {
     )
   }
 
-  getNotebookRun({ sessionId, runId, ...fields }, options) {
+  getNotebookRunDetail({ sessionId, runId, ...fields }, options) {
     const query = new URLSearchParams(fields)
     return this.request(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}?${query}`,
       options
+    )
+  }
+
+  getNotebookResources({ projectId, sessionId, operationId }, options) {
+    const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/notebook-resources${query}`,
+      options
+    )
+  }
+
+  releaseNotebookResources({ projectId, sessionId, revision, confirmation }, options) {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/notebook-resources`,
+      {
+        ...options,
+        method: 'POST',
+        body: {
+          revision,
+          ...(confirmation === undefined ? {} : { confirmation })
+        }
+      }
     )
   }
 
