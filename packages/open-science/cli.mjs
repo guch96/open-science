@@ -90,6 +90,7 @@ Commands:
   session fork <session-id> --project <id-or-name>
   session export <session-id> --project <id-or-name> --output <path>
   session import <path> [--project <id-or-name> | --new-project <name>] --non-interactive
+  notebook release --project <id-or-name> --session <session-id> [--confirm]
   settings agent-routing show
   settings agent-routing update [routing options]
   plan show <session-id>
@@ -245,7 +246,8 @@ const TASK_COMMANDS = new Set([
   'credential',
   'runtime',
   'provider',
-  'cli'
+  'cli',
+  'notebook'
 ])
 const GROUP_COMMANDS = new Set([
   'codex',
@@ -262,7 +264,8 @@ const GROUP_COMMANDS = new Set([
   'credential',
   'runtime',
   'provider',
-  'cli'
+  'cli',
+  'notebook'
 ])
 // Project create, update, and session-defaults intentionally remain unbounded because their
 // positional Project names may contain multiple unquoted words.
@@ -310,6 +313,7 @@ const POSITIONAL_LIMITS = new Map([
   ['session export', 1],
   ['session fork', 1],
   ['session import', 1],
+  ['notebook release', 0],
   ['settings agent-routing', 1],
   ['plan show', 1],
   ['plan approve', 1],
@@ -406,6 +410,7 @@ export const parseCliArgs = (argv) => {
     else if (arg === '--json') options.json = true
     else if (arg === '--check-service' && command === 'tools') options.checkService = true
     else if (arg === '--force') options.force = true
+    else if (arg === '--confirm') options.confirm = true
     else if (arg === '--jsonl') options.jsonl = true
     else if (arg === '--wait') options.wait = true
     else if (arg === '--return-on-attention') options.returnOnAttention = true
@@ -2104,6 +2109,41 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     })
     if (options.json) deps.log(JSON.stringify({ result }))
     else outputValue(result, options, deps)
+    return
+  }
+  if (command === 'notebook' && subcommand === 'release') {
+    if (!options.project) throw new CliUsageError('--project is required.')
+    if (!options.session) throw new CliUsageError('--session is required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    const current = await call('get_notebook_resources', {
+      projectId,
+      sessionId: options.session
+    })
+    const resources = current.resources ?? []
+    const activeResourceIds = resources
+      .filter((resource) => resource.phase === 'starting' || resource.phase === 'running')
+      .map((resource) => resource.id)
+    if (activeResourceIds.length && !options.confirm) {
+      throw new CliUsageError(
+        'Active Notebook work would be interrupted. Ask the user, then repeat with --confirm.'
+      )
+    }
+    if (!current.revision) {
+      outputValue(current, options, deps)
+      return
+    }
+    outputValue(
+      await call('release_notebook_resources', {
+        projectId,
+        sessionId: options.session,
+        revision: current.revision,
+        ...(activeResourceIds.length
+          ? { confirmation: { accepted: true, resourceIds: activeResourceIds } }
+          : {})
+      }),
+      options,
+      deps
+    )
     return
   }
   if (command === 'settings' && subcommand === 'agent-routing') {

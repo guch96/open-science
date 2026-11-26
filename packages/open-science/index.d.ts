@@ -1253,7 +1253,7 @@ export class OpenScienceClient {
     }>
     nextCursor?: string
   }>
-  getNotebookRun(
+  getNotebookRunDetail(
     request: { projectId: string; sessionId: string; branchId: string; runId: string },
     options?: RequestOptions
   ): Promise<{
@@ -1283,6 +1283,42 @@ export class OpenScienceClient {
     outputTruncated: boolean
     truncated?: boolean
   }>
+  getNotebookResources(
+    request: { projectId: string; sessionId: string; operationId?: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    revision?: string
+    resources?: Array<{
+      id: string
+      group: string
+      kind?: string
+      phase: string
+      laneKey?: string
+      environment?: string
+    }>
+    pendingDecisions: Array<{ projectId: string; sessionId: string; refusalId: string }>
+    releaseBlockedReason?: string
+    operationId?: string
+    releases?: Array<{ operationId: string; status: 'releasing' | 'released' | 'partial' }>
+    release?: {
+      operationId: string
+      projectId: string
+      sessionId: string
+      revision: string
+      status: 'releasing' | 'released' | 'partial'
+    }
+  }>
+  releaseNotebookResources(
+    request: {
+      projectId: string
+      sessionId: string
+      revision: string
+      confirmation?: { accepted: true; resourceIds: string[] }
+    },
+    options?: RequestOptions
+  ): ReturnType<OpenScienceClient['getNotebookResources']>
   switchSessionBranch(
     request: {
       projectId: string

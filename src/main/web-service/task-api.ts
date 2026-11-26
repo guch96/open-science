@@ -72,6 +72,7 @@ import type {
 } from '../../shared/settings'
 import type {
   ListProjectFilesRequest,
+  ProjectFilesPage,
   ReadProjectFileRequest,
   ReadProjectFileResult
 } from '../../shared/project-files'
@@ -86,6 +87,7 @@ import type {
   TaskNotebookEnvironmentOperation,
   TaskNotebookEnvironmentRequest,
   TaskNotebookEnvironmentTarget,
+  TaskNotebookResources,
   TaskNotebookRunDetail,
   TaskNotebookRunPage,
   TaskNotebookRuntime,
@@ -365,7 +367,12 @@ type TaskApiPorts = {
   agent: TaskAgentPort
   notebook?: Pick<
     NotebookRuntimeService,
-    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
+    | 'inspectTaskExecution'
+    | 'readAgentRunIndex'
+    | 'readAgentRun'
+    | 'getProjectResources'
+    | 'releaseSessionResources'
+    | 'getResourceRelease'
   >
   notebookEnvironment?: ManagedNotebookSetup
   notebookRuntimes?: TaskNotebookRuntimes
@@ -385,6 +392,22 @@ const notebookRunListRequest = notebookHistoryScope.extend({
 })
 const notebookRunDetailRequest = notebookHistoryScope.extend({
   runId: z.string().trim().min(1).max(512)
+})
+const notebookResourceScope = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512)
+})
+const notebookResourcesRequest = notebookResourceScope.extend({
+  operationId: z.string().uuid().optional()
+})
+const notebookResourceReleaseRequest = notebookResourceScope.extend({
+  revision: z.string().trim().min(1).max(128),
+  confirmation: z
+    .strictObject({
+      accepted: z.literal(true),
+      resourceIds: z.array(z.string().trim().min(1).max(128)).max(1000)
+    })
+    .optional()
 })
 
 type TaskApiDependencies = {
@@ -803,7 +826,7 @@ class HeadlessTaskApi {
     return this.runner.listProjects(options)
   }
 
-  listProjectFiles(request: unknown) {
+  listProjectFiles(request: unknown): Promise<ProjectFilesPage> {
     const projectFiles = this.ports.controls?.projectFiles
     if (!projectFiles)
       throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
@@ -1221,7 +1244,7 @@ class HeadlessTaskApi {
     }
   }
 
-  async getNotebookRun(request: unknown): Promise<TaskNotebookRunDetail> {
+  async getNotebookRunDetail(request: unknown): Promise<TaskNotebookRunDetail> {
     const parsed = notebookRunDetailRequest.safeParse(request)
     if (!parsed.success)
       throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and runId.')
@@ -1239,6 +1262,125 @@ class HeadlessTaskApi {
       : undefined
     if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
     return detail
+  }
+
+  async getNotebookResources(request: unknown): Promise<TaskNotebookResources> {
+    const parsed = notebookResourcesRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project and Session for Notebook resources.'
+      )
+    const notebook = this.ports.notebook
+    if (!notebook?.getProjectResources || !notebook.getResourceRelease)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Notebook resource management is unavailable.'
+      )
+    await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    if (parsed.data.operationId) {
+      try {
+        const release = notebook.getResourceRelease({
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          operationId: parsed.data.operationId
+        })
+        return {
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          revision: release.revision,
+          pendingDecisions: release.continuations,
+          operationId: release.operationId,
+          release
+        }
+      } catch (error) {
+        throw new TaskRunnerError(
+          'notebook_resource_release_unavailable',
+          error instanceof Error ? error.message : 'Notebook release operation is unavailable.'
+        )
+      }
+    }
+    const view = await notebook.getProjectResources({ projectId: parsed.data.projectId })
+    const group = view.groups.find(({ sessionId }) => sessionId === parsed.data.sessionId)
+    return {
+      projectId: parsed.data.projectId,
+      sessionId: parsed.data.sessionId,
+      ...(group
+        ? {
+            revision: group.revision,
+            resources: group.resources,
+            ...(group.releaseBlockedReason
+              ? { releaseBlockedReason: group.releaseBlockedReason }
+              : {}),
+            ...(group.operationId ? { operationId: group.operationId } : {})
+          }
+        : {}),
+      pendingDecisions: view.pendingDecisions.filter(
+        ({ sessionId }) => sessionId === parsed.data.sessionId
+      ),
+      releases: view.releases.filter(({ sessionId }) => sessionId === parsed.data.sessionId)
+    } as TaskNotebookResources
+  }
+
+  async releaseNotebookResources(request: unknown): Promise<TaskNotebookResources> {
+    const parsed = notebookResourceReleaseRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project, Session and resource revision.'
+      )
+    const notebook = this.ports.notebook
+    if (!notebook?.getProjectResources || !notebook.releaseSessionResources)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Notebook resource management is unavailable.'
+      )
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    if (session.packageOrigin)
+      throw new TaskRunnerError('session_read_only', 'Imported Session resources are read-only.')
+    const current = await this.getNotebookResources({
+      projectId: parsed.data.projectId,
+      sessionId: parsed.data.sessionId
+    })
+    const activeIds = (current.resources ?? [])
+      .filter((resource) => resource.phase === 'starting' || resource.phase === 'running')
+      .map((resource) => resource.id)
+    if (activeIds.length) {
+      const confirmed = parsed.data.confirmation
+      if (
+        !confirmed ||
+        confirmed.resourceIds.length !== activeIds.length ||
+        confirmed.resourceIds.some((id) => !activeIds.includes(id))
+      )
+        throw new TaskRunnerError(
+          'notebook_resource_confirmation_required',
+          'Active Notebook work would be interrupted. Re-read resources and confirm the current resource IDs before releasing.'
+        )
+    }
+    try {
+      const release = await notebook.releaseSessionResources(
+        {
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          revision: parsed.data.revision
+        },
+        () => undefined
+      )
+      return {
+        projectId: parsed.data.projectId,
+        sessionId: parsed.data.sessionId,
+        revision: release.revision,
+        pendingDecisions: release.continuations,
+        operationId: release.operationId,
+        release
+      }
+    } catch (error) {
+      if (error instanceof TaskRunnerError) throw error
+      throw new TaskRunnerError(
+        'notebook_resource_release_unavailable',
+        error instanceof Error ? error.message : 'Notebook resources could not be released.'
+      )
+    }
   }
 
   switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {

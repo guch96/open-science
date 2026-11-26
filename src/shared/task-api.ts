@@ -1,6 +1,11 @@
 import type { ProvisionPhase } from '@aipoch/environment/contracts'
 import type { ArtifactFile } from './artifacts'
 import type { NotebookKernelKind, NotebookLanguage, NotebookRunRecord } from './notebook'
+import type {
+  NotebookPendingDecision,
+  NotebookResource,
+  NotebookResourceRelease
+} from './notebook-resources'
 import type { ReplayRunIndex } from './replay'
 import type { PermissionProfileId } from './permission-profiles'
 import type { CreateProjectRequest, Project, UpdateProjectRequest } from './projects'
@@ -141,6 +146,19 @@ export type TaskNotebookRunDetail = Readonly<{
   textTruncated: boolean
   outputTruncated: boolean
   truncated?: boolean
+}>
+
+/** A bounded view of one Session's local Notebook resources or a release operation. */
+export type TaskNotebookResources = Readonly<{
+  projectId: string
+  sessionId: string
+  revision?: string
+  resources?: NotebookResource[]
+  pendingDecisions: NotebookPendingDecision[]
+  releases?: NotebookResourceRelease[]
+  releaseBlockedReason?: string
+  operationId?: string
+  release?: NotebookResourceRelease
 }>
 
 export type TaskNotebookEnvironmentRequest = TaskNotebookEnvironmentTarget &
@@ -499,6 +517,8 @@ export type TaskApiErrorCode =
   | 'session_history_cursor_stale'
   | 'notebook_run_cursor_stale'
   | 'notebook_run_not_found'
+  | 'notebook_resource_confirmation_required'
+  | 'notebook_resource_release_unavailable'
   | 'unsupported_capability'
   | 'session_busy'
   | 'session_revision_conflict'

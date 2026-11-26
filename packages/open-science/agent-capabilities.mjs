@@ -447,9 +447,41 @@ registerResource(
     runId: id('Notebook Run ID returned by list_notebook_runs.').max(512)
   },
   read,
-  (client, args, options) => client.getNotebookRun(args, options),
+  (client, args, options) => client.getNotebookRunDetail(args, options),
   undefined,
   { serviceCapability: 'notebook-history' }
+)
+registerResource(
+  'get_notebook_resources',
+  'research',
+  'Read the local Notebook resources for one Session, including the current release revision and any active release operation. This never starts a kernel or releases resources. Supply operationId to recover a prior release result after a disconnected response.',
+  {
+    ...historyScope,
+    operationId: z.string().uuid().optional()
+  },
+  read,
+  (client, args, options) => client.getNotebookResources(args, options),
+  undefined,
+  { serviceCapability: 'notebook-resource-release' }
+)
+registerResource(
+  'release_notebook_resources',
+  'research',
+  'Release local Notebook resources for exactly one Session. Read get_notebook_resources first, ask the user before interrupting active work, and pass its current revision. Resource IDs in confirmation must match the current active resources; other Sessions and remote Compute jobs are not affected.',
+  {
+    ...historyScope,
+    revision: z.string().trim().min(1).max(128),
+    confirmation: z
+      .strictObject({
+        accepted: z.literal(true),
+        resourceIds: z.array(id('Active Notebook resource ID.')).max(1000)
+      })
+      .optional()
+  },
+  { ...write, idempotentHint: true },
+  (client, args, options) => client.releaseNotebookResources(args, options),
+  undefined,
+  { serviceCapability: 'notebook-resource-release' }
 )
 registerResource(
   'switch_session_branch',

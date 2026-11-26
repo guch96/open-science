@@ -235,6 +235,9 @@ type WebServerOptions = {
         | 'switchSessionBranch'
         | 'listNotebookRuns'
         | 'getNotebookRun'
+        | 'getNotebookRunDetail'
+        | 'getNotebookResources'
+        | 'releaseNotebookResources'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -691,7 +694,9 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
     error.code === 'session_history_cursor_stale' ||
-    error.code === 'session_project_mismatch'
+    error.code === 'session_project_mismatch' ||
+    error.code === 'notebook_resource_confirmation_required' ||
+    error.code === 'notebook_resource_release_unavailable'
   )
     return 409
   if (error.code === 'invalid_request') return 400
@@ -1917,9 +1922,9 @@ const handleTaskApiRequest = async (
         if (!projectId || !branchId)
           throw new TaskApiError('invalid_request', 'Project and branch are required.')
         if (notebookRunsMatch[2]) {
-          if (!tasks.getNotebookRun) return false
+          if (!tasks.getNotebookRunDetail) return false
           reply(200, {
-            data: await tasks.getNotebookRun({
+            data: await tasks.getNotebookRunDetail({
               projectId,
               sessionId,
               branchId,
@@ -1943,6 +1948,57 @@ const handleTaskApiRequest = async (
             })
           })
         }
+        return true
+      }
+      const notebookResourcesMatch = url.pathname.match(
+        /^\/api\/v1\/projects\/([^/]+)\/sessions\/([^/]+)\/notebook-resources$/
+      )
+      if (notebookResourcesMatch && request.method === 'GET' && tasks.getNotebookResources) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook resource management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const operationId = url.searchParams.get('operationId')
+        reply(200, {
+          data: await tasks.getNotebookResources({
+            projectId: decodeURIComponent(notebookResourcesMatch[1]),
+            sessionId: decodeURIComponent(notebookResourcesMatch[2]),
+            ...(operationId ? { operationId } : {})
+          })
+        })
+        return true
+      }
+      if (notebookResourcesMatch && request.method === 'POST' && tasks.releaseNotebookResources) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook resource management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.releaseNotebookResources({
+            projectId: decodeURIComponent(notebookResourcesMatch[1]),
+            sessionId: decodeURIComponent(notebookResourcesMatch[2]),
+            revision: body.revision,
+            confirmation: body.confirmation
+          })
+        })
         return true
       }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
@@ -2315,8 +2371,13 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer &&
                   options.tasks.listNotebookRuns &&
-                  options.tasks.getNotebookRun
+                  options.tasks.getNotebookRunDetail
                     ? ['notebook-history']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.getNotebookResources &&
+                  options.tasks.releaseNotebookResources
+                    ? ['notebook-resource-release']
                     : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']

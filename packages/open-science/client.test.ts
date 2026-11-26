@@ -52,6 +52,31 @@ afterEach(async () => {
 })
 
 describe('OpenScienceClient', () => {
+  it('uses the scoped Notebook resource endpoints', async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/notebook-resources') && init?.method === 'POST')
+        return response(200, { data: { operationId: 'op-1' } })
+      return response(200, { data: { projectId: 'project-1', sessionId: 'session-1' } })
+    })
+    const client = new OpenScienceClient({ baseUrl: 'http://localhost', token: 'test', fetch })
+    await client.getNotebookResources({ projectId: 'project-1', sessionId: 'session-1' })
+    await client.releaseNotebookResources({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      revision: 'revision-1'
+    })
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost/api/v1/projects/project-1/sessions/session-1/notebook-resources',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      'http://localhost/api/v1/projects/project-1/sessions/session-1/notebook-resources',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 'revision-1' }) })
+    )
+  })
+
   it('retains the receipt identity when the deadline expires just after admission', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(0)
     try {
