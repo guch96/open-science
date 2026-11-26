@@ -59,6 +59,7 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
 import {
@@ -226,6 +227,7 @@ type WebServerOptions = {
         | 'getSessionConfiguration'
         | 'listSessionBranches'
         | 'listSessionHistory'
+        | 'switchSessionBranch'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -1749,13 +1751,19 @@ const handleTaskApiRequest = async (
         }
         if (!localBearer) {
           reply(403, {
-            error: { code: 'forbidden', message: 'Session history requires a local CLI or MCP connection.' }
+            error: {
+              code: 'forbidden',
+              message: 'Session history requires a local CLI or MCP connection.'
+            }
           })
           return true
         }
         const query = Object.fromEntries(url.searchParams)
         if ('sessionId' in query || Object.keys(query).length !== url.searchParams.size) {
-          throw new TaskApiError('invalid_request', 'Session history query parameters must be unique.')
+          throw new TaskApiError(
+            'invalid_request',
+            'Session history query parameters must be unique.'
+          )
         }
         assertExternalAuthorizationCurrent(externalAuthorization)
         let data
@@ -1776,6 +1784,33 @@ const handleTaskApiRequest = async (
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
           data: await tasks.listArtifacts(decodeURIComponent(sessionArtifactsMatch[1]))
+        })
+        return true
+      }
+      const sessionBranchMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/branch$/)
+      if (sessionBranchMatch && request.method === 'PATCH' && tasks.switchSessionBranch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Session branch switching requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<SwitchSessionBranchRequest, 'sessionId'> & { sessionId?: string }
+        const sessionId = decodeURIComponent(sessionBranchMatch[1])
+        if (body.sessionId !== undefined && body.sessionId !== sessionId) {
+          throw new TaskApiError('invalid_request', 'Session ID does not match the URL.')
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.switchSessionBranch({ ...body, sessionId })
         })
         return true
       }
@@ -2088,7 +2123,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   ...(auth.localBearer && options.tasks.setRunInteractionMode
                     ? ['task-delegation']
                     : []),
-                  ...(auth.localBearer && options.tasks.listSessionBranches && options.tasks.listSessionHistory
+                  ...(auth.localBearer &&
+                  options.tasks.listSessionBranches &&
+                  options.tasks.listSessionHistory
                     ? ['session-history']
                     : []),
                   ...(auth.localBearer && options.tasks.respondPermission

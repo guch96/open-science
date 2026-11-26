@@ -119,6 +119,7 @@ import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
 import type { TaskRunJournal } from '../tasks/task-run-journal'
 import { listSessionBranches, listSessionHistory } from '../tasks/session-history'
+import type { SwitchSessionBranchResult } from '../tasks/session-branch'
 import {
   TaskRunner,
   TaskRunnerError,
@@ -445,8 +446,12 @@ class HeadlessTaskApi {
         },
         get: (request) =>
           this.invoke('sessions:load-one', request) as Promise<PersistedChatSession | undefined>,
-        save: async (session) => {
-          return this.invoke('sessions:save-session', session) as Promise<PersistedChatSession>
+        save: async (session, options) => {
+          return (
+            options === undefined
+              ? this.invoke('sessions:save-session', session)
+              : this.invoke('sessions:save-session', session, options)
+          ) as Promise<PersistedChatSession>
         },
         bindSession: (request) =>
           this.invoke('sessions:bind-task-session', request) as Promise<PersistedChatSession>,
@@ -966,7 +971,7 @@ class HeadlessTaskApi {
     })
   }
 
-  listSessionBranches(request: unknown) {
+  listSessionBranches(request: unknown): ReturnType<typeof listSessionBranches> {
     return listSessionBranches(
       (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
       this.historyServiceId,
@@ -974,12 +979,16 @@ class HeadlessTaskApi {
     )
   }
 
-  listSessionHistory(request: unknown) {
+  listSessionHistory(request: unknown): ReturnType<typeof listSessionHistory> {
     return listSessionHistory(
       (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
       this.historyServiceId,
       request
     )
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return this.runner.switchSessionBranch(request)
   }
 
   getSessionConfiguration(

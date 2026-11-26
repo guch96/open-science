@@ -1115,6 +1115,25 @@ export class OpenScienceClient {
     }>
     beforeCursor?: string
   }>
+  switchSessionBranch(
+    request: {
+      projectId: string
+      sessionId: string
+      frameId: string
+      branchId: string
+      previousBranchId: string
+      expectedRevision: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    frameId: string
+    branchId: string
+    previousBranchId: string
+    revision: number
+    changed: boolean
+  }>
   getSessionConfiguration(
     sessionId: string,
     options?: RequestOptions & { projectId?: string }

@@ -23,6 +23,8 @@ import { initDataRoot } from '../storage-root'
 import { startWebHttpServer } from './http-server'
 import { HeadlessTaskApi } from './task-api'
 
+type CliJsonResult = ReturnType<JSON['parse']>
+
 const exec = promisify(execFile)
 const cli = resolve('packages/open-science/cli.mjs')
 const resetOwnership = configureTestRuntimeMetadata()
@@ -54,7 +56,13 @@ const legacy: PersistedChatSession = {
   }))
 }
 
-const startHistoryFixture = async (session: PersistedChatSession) => {
+const startHistoryFixture = async (
+  session: PersistedChatSession
+): Promise<{
+  repository: SessionRepository
+  connect: (group: 'core' | 'research' | 'literature') => Promise<Client>
+  callCli: (name: string, args: object) => Promise<CliJsonResult>
+}> => {
   const root = await mkdtemp(join(tmpdir(), 'osci-session-history-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
   initDataRoot(root)
@@ -63,8 +71,12 @@ const startHistoryFixture = async (session: PersistedChatSession) => {
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, `${session.id}.json`), JSON.stringify(createSessionFile(session)))
   const localWeb = {
-    commandNames: () => ['sessions:load-one'],
+    commandNames: () => ['sessions:load-one', 'sessions:save-session'],
     invoke: async (name: string, { args }: { args: readonly unknown[] }) => {
+      if (name === 'sessions:save-session') {
+        const [candidate, options] = args as [PersistedChatSession, { expectedRevision?: number }?]
+        return repository.saveSession(candidate, options?.expectedRevision)
+      }
       if (name !== 'sessions:load-one') throw new Error(`Unexpected Task command ${name}`)
       const { projectId, sessionId } = args[0] as LoadSessionRequest
       const owner = projectId ?? (await repository.locateSession(sessionId))?.projectId
@@ -112,14 +124,69 @@ const startHistoryFixture = async (session: PersistedChatSession) => {
       return client
     },
     async callCli(name: string, args: object) {
-      const called = exec(process.execPath, [cli, 'tools', 'call', name, '--profile', root, '--json'], {
-        timeout: 10_000
-      })
+      const called = exec(
+        process.execPath,
+        [cli, 'tools', 'call', name, '--profile', root, '--json'],
+        {
+          timeout: 10_000
+        }
+      )
       called.child.stdin?.end(JSON.stringify(args))
       return JSON.parse((await called).stdout).result
     }
   }
 }
+
+it('switches a writable branch through the CLI and Research stdio MCP', async () => {
+  const original = createLinearConversationGraph({
+    sessionId: legacy.id,
+    messages: legacy.messages,
+    createdAt: legacy.createdAt,
+    updatedAt: legacy.updatedAt
+  })
+  const originalBranchId = original.branches[0].id
+  const graph = forkEditedConversationMessage(original, 'message-0', 'revised-branch', 4)
+  graph.frames[0].activeBranchId = originalBranchId
+  const fixture = await startHistoryFixture({ ...legacy, conversationGraph: graph })
+  await fixture.connect('core')
+  const research = await fixture.connect('research')
+  const branches = await fixture.callCli('list_session_branches', scope)
+  const target = branches.items.find(({ branchId }) => branchId === 'revised-branch')
+  if (!target) throw new Error('Missing revised branch fixture.')
+
+  const switched = await fixture.callCli('switch_session_branch', {
+    ...scope,
+    frameId: branches.activeFrameId,
+    branchId: target.branchId,
+    previousBranchId: branches.activeBranchId,
+    expectedRevision: branches.revision
+  })
+  expect(switched).toMatchObject({
+    ...scope,
+    frameId: branches.activeFrameId,
+    branchId: 'revised-branch',
+    previousBranchId: originalBranchId,
+    revision: branches.revision + 1,
+    changed: true
+  })
+  expect(
+    (await fixture.repository.loadSession(scope.projectId, scope.sessionId))?.conversationGraph
+  ).toMatchObject({ frames: [{ activeBranchId: 'revised-branch' }] })
+
+  const back = await research.callTool({
+    name: 'switch_session_branch',
+    arguments: {
+      ...scope,
+      frameId: branches.activeFrameId,
+      branchId: originalBranchId,
+      previousBranchId: 'revised-branch',
+      expectedRevision: switched.revision
+    }
+  })
+  expect(back.structuredContent).toMatchObject({
+    result: { branchId: originalBranchId, revision: switched.revision + 1, changed: true }
+  })
+})
 
 it('reads the recent and older messages of a legacy Session through CLI and grouped stdio', async () => {
   const fixture = await startHistoryFixture(legacy)
@@ -130,6 +197,7 @@ it('reads the recent and older messages of a legacy Session through CLI and grou
     const names = (await group.listTools()).tools.map(({ name }) => name)
     expect(names).not.toContain('list_session_history')
     expect(names).not.toContain('list_session_branches')
+    expect(names).not.toContain('switch_session_branch')
   }
   await expect(
     research.callTool({ name: 'list_session_history', arguments: { ...scope, limit: 2 } })
@@ -180,7 +248,12 @@ it('isolates inactive imported branches and rejects stale browsing cursors', asy
   })
   const originalBranchId = original.branches[0].id
   const updatedMessages: PersistedChatSession['messages'] = [
-    { ...legacy.messages[0], id: 'revised-question', content: 'Recheck the evidence', createdAt: 4 },
+    {
+      ...legacy.messages[0],
+      id: 'revised-question',
+      content: 'Recheck the evidence',
+      createdAt: 4
+    },
     {
       ...legacy.messages[2],
       id: 'revised-finding',
@@ -213,7 +286,7 @@ it('isolates inactive imported branches and rejects stale browsing cursors', asy
     items: [{ branchId: originalBranchId, active: false }],
     nextCursor: expect.any(String)
   })
-  const call = (name: string, args: Record<string, unknown>) =>
+  const call = (name: string, args: Record<string, unknown>): ReturnType<Client['callTool']> =>
     research.callTool({ name, arguments: args })
   await expect(
     call('list_session_branches', { ...scope, limit: 1, cursor: first.nextCursor })
@@ -245,7 +318,11 @@ it('isolates inactive imported branches and rejects stale browsing cursors', asy
     structuredContent: { error: { code: 'session_history_cursor_stale' } }
   })
   await expect(
-    call('list_session_history', { ...scope, projectId: 'different-project', branchId: originalBranchId })
+    call('list_session_history', {
+      ...scope,
+      projectId: 'different-project',
+      branchId: originalBranchId
+    })
   ).resolves.toMatchObject({
     isError: true,
     structuredContent: { error: { code: 'session_project_mismatch' } }
@@ -264,7 +341,10 @@ it('isolates inactive imported branches and rejects stale browsing cursors', asy
   ).resolves.toMatchObject({
     isError: true,
     structuredContent: {
-      error: { code: 'session_history_cursor_stale', message: expect.stringContaining('first page') }
+      error: {
+        code: 'session_history_cursor_stale',
+        message: expect.stringContaining('first page')
+      }
     }
   })
 })
