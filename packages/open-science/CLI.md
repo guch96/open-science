@@ -1407,6 +1407,8 @@ service on the same machine with access to the input and delivery files.
 | `update_project_session_defaults`       | Update defaults for new Sessions                          |
 | `list_sessions`                         | List sessions, optionally by project                      |
 | `get_session`                           | Read Session status and import or Fork provenance         |
+| `list_session_branches`                 | List Frame and Message Branch selections for a Session    |
+| `list_session_history`                  | Read a bounded page of one Message Branch history         |
 | `get_session_configuration`             | Read session configuration and revision                   |
 | `update_session_configuration`          | Update settings with `expectedRevision`                   |
 | `start_run`                             | Submit research under a caller-supplied request ID        |

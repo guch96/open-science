@@ -210,6 +210,16 @@ const policies = {
     'The Session does not belong to the supplied Project. Check its Project ID before continuing.',
     { action: 'list_sessions' }
   ],
+  session_branch_not_found: [
+    'agent',
+    'Branch not found in this Session. Read its current branches.',
+    { action: 'list_session_branches' }
+  ],
+  session_history_cursor_stale: [
+    'agent',
+    'The cursor is stale or belongs to a different scope. Read the first page again without a cursor.',
+    { action: 'list_session_branches' }
+  ],
   session_read_only: [
     'user',
     'Imported history is read-only. Review the Session and ask the user before creating a writable Fork.',
@@ -382,6 +392,9 @@ export const agentErrorDetails = (
   }
   if (code === 'session_read_only') details.requiresUser = true
   details.retryable = readOnly === true && code === 'timeout'
+  if (code === 'session_history_cursor_stale' && capability === 'list_session_history') {
+    details.next = [{ action: 'list_session_history' }]
+  }
   if (configRoot && ['daemon_unavailable', 'startup_unconfirmed'].includes(code)) {
     const [next] = details.next
     details.next = [{ ...next, argv: [...next.argv, '--profile', configRoot] }]

@@ -198,6 +198,8 @@ type WebServerOptions = {
         | 'getProjectSessionDefaults'
         | 'updateProjectSessionDefaults'
         | 'getSessionConfiguration'
+        | 'listSessionBranches'
+        | 'listSessionHistory'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -651,6 +653,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'session_history_cursor_stale' ||
     error.code === 'session_project_mismatch'
   )
     return 409
@@ -1705,6 +1708,43 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const historyMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/(branches|history)$/)
+      if (historyMatch && request.method === 'GET') {
+        const readRequest = {
+          ...Object.fromEntries(url.searchParams),
+          sessionId: decodeURIComponent(historyMatch[1]),
+          ...(url.searchParams.get('limit') === null
+            ? {}
+            : {
+                limit: /^\d+$/u.test(url.searchParams.get('limit')!)
+                  ? Number(url.searchParams.get('limit'))
+                  : NaN
+              })
+        }
+        if (!localBearer) {
+          reply(403, {
+            error: { code: 'forbidden', message: 'Session history requires a local CLI or MCP connection.' }
+          })
+          return true
+        }
+        const query = Object.fromEntries(url.searchParams)
+        if ('sessionId' in query || Object.keys(query).length !== url.searchParams.size) {
+          throw new TaskApiError('invalid_request', 'Session history query parameters must be unique.')
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        let data
+        if (historyMatch[2] === 'branches') {
+          if (!tasks.listSessionBranches) return false
+          data = await tasks.listSessionBranches(readRequest)
+        } else {
+          if (!tasks.listSessionHistory) return false
+          data = await tasks.listSessionHistory(readRequest)
+        }
+        reply(200, {
+          data
+        })
+        return true
+      }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
       if (sessionArtifactsMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
@@ -2021,6 +2061,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer && options.tasks.setRunInteractionMode
                     ? ['task-delegation']
+                    : []),
+                  ...(auth.localBearer && options.tasks.listSessionBranches && options.tasks.listSessionHistory
+                    ? ['session-history']
                     : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']
