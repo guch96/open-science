@@ -9,7 +9,7 @@ carry profile files or credentials.
 
 | Build | Version | Source identity | Entry point |
 | --- | --- | --- | --- |
-| Phase-two candidate | `1.3.5` | `dd0fa0f6a8f4217f15f72806cbcba3fa4369bf92` | CLI `tools call`, stdio MCP client |
+| Phase-two candidate | `1.3.5` | `02316ee4216f81f276cffd4de9ebd44ea4a3cca7` | CLI `tools call`, stdio MCP client |
 | Phase-one fixed build | `1.3.4` | `8c522bcbd78cc44910acbccb23fe26789290bd5b` | CLI `tools call`, three stdio MCP groups |
 | Published older CLI | `1.3.0` | release source SHA `2debab4aa82389bff0dddbe43e0849227438a436` | CLI `session import`, `session status`, `artifacts list`, `artifacts download` |
 
@@ -40,9 +40,9 @@ Every successful import below returned the original title `Published research`, 
 
 | Direction | Project ID | Session ID | Result |
 | --- | --- | --- | --- |
-| New package -> published 1.3.0 CLI | `import-3f5e2b61-e7cb-4de4-bfa9-838ba9a0be3b` | `import-ded89a9a-a4bb-424d-98e0-f74e228e6374` | `session status`, `artifacts list`, and `artifacts download` passed |
-| New package -> phase-one Core/Research MCP | `import-64137e26-67e2-4678-958f-3724982f4b70` | `import-57cd1e6f-03af-415d-8671-8665cccab496` | Core import, Research `get_session`, Artifact list/download passed |
-| No-comment old package -> phase-two CLI | `import-ab241871-481b-449d-bf5a-eca926b69e96` | `import-e758437b-2fa2-4e93-877b-f5400f8ff3c9` | CLI import, `get_session`, Artifact list/download passed |
+| New package -> published 1.3.0 CLI | `import-e5b251cd-898e-4f73-b9c6-ba87dbf0e541` | `import-f19345bc-9365-4955-801b-e55ef2d7b2b7` | `session status`, `artifacts list`, and `artifacts download` passed |
+| New package -> phase-one Core/Research MCP | `import-f3e91a6e-fce5-4a39-9bca-2a5ce1a79ebc` | `import-aa325354-6d6e-46de-b5c5-4e6458c86228` | Core import, Research `get_session`, Artifact list/download passed |
+| No-comment old package -> phase-two CLI | `import-4631977c-a06f-43ba-a062-87a0d54d4f75` | `import-c46e4b36-8c30-494a-a328-b9d688c0cb30` | CLI import, `get_session`, Artifact list/download passed |
 
 The 1.3.0 import command returns top-level `projectId` and `sessionId` only. Its `session status`
 response confirms the imported title, output, idle state, and `artifactCount`; that response does
