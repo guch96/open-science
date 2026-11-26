@@ -1682,6 +1682,19 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     )
     return { configRoot: state.configRoot, state, started: true }
   }
+  const stopService = async ({ mode, instance, signal } = {}) => {
+    const state = await findServiceState({ override: options.configRoot })
+    if (!state) return { status: 'already-stopped', mode, instance: null }
+    await stopCommand(
+      { configRoot: options.configRoot, force: mode === 'force', json: true, signal },
+      {
+        ...DEFAULT_DEPS,
+        log: () => {},
+        sleep: (ms) => delay(ms, undefined, { signal })
+      }
+    )
+    return { status: 'stopped', mode, instance: instance ?? { pid: state.pid, port: state.port } }
+  }
   const [operand] = positionals
   if (command === 'doctor') {
     const dependency = await deps.checkMcpDependency()
@@ -1722,7 +1735,8 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     connect: deps.connect,
     mcpVersion: version,
     mcpCapabilityDigests,
-    startService
+    startService,
+    stopService
   })
   deps.log(JSON.stringify({ result: result ?? null }))
 }
@@ -2792,6 +2806,13 @@ export const runCli = async (argv = process.argv.slice(2)) => {
           }
         )
         return { configRoot: state.configRoot, state, started: true }
+      },
+      stopService: async ({ mode, instance, signal }) => {
+        await stopCommand(
+          { configRoot: options.configRoot, force: mode === 'force', json: true, signal },
+          { ...DEFAULT_DEPS, log: () => {}, sleep: (ms) => delay(ms, undefined, { signal }) }
+        )
+        return { status: 'stopped', mode, instance }
       }
     })
   } else if (command === 'init') await initCommand(options)

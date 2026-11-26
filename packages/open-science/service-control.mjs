@@ -80,7 +80,7 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
   }
 }
 
-export const startService = async ({ configRoot, signal, start } = {}) => {
+export const startService = async ({ signal, start } = {}) => {
   if (typeof start !== 'function') {
     throw Object.assign(new Error('Explicit service startup is unavailable in this entry point.'), {
       code: 'unsupported_capability'
@@ -99,4 +99,19 @@ export const startService = async ({ configRoot, signal, start } = {}) => {
       : {}),
     next: [{ action: 'get_service_status' }]
   }
+}
+
+export const stopService = async ({ mode, instance, signal, stop } = {}) => {
+  if (mode !== 'normal' && mode !== 'force')
+    throw Object.assign(new Error('Stop mode must be normal or force.'), {
+      code: 'invalid_request'
+    })
+  if (typeof stop !== 'function')
+    throw Object.assign(
+      new Error('Explicit service shutdown is unavailable in this entry point.'),
+      {
+        code: 'unsupported_capability'
+      }
+    )
+  return stop({ mode, instance, signal })
 }

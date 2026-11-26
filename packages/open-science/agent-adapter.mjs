@@ -11,7 +11,11 @@ import { openBrowser, providerTerminalAction, setupAction } from './agent-setup-
 import { capabilityBelongsToMcpGroup, mcpGroupForCapability } from './agent-mcp-groups.mjs'
 import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience } from './index.mjs'
-import { getServiceStatus, startService as startLocalService } from './service-control.mjs'
+import {
+  getServiceStatus,
+  startService as startLocalService,
+  stopService as stopLocalService
+} from './service-control.mjs'
 
 export const agentGuideUri = 'openscience://agent/guide'
 export const agentGuide = `# Open-Science for external agents
@@ -968,6 +972,30 @@ const definitions = [
         start: context.startService
       })
   ),
+  localCapability(
+    'stop_service',
+    'setup',
+    'Stop the selected local Profile service after the external Agent has relayed the user choice. The mode and observed instance are required; normal and force have different impact and are never inferred.',
+    z.strictObject({
+      mode: z.enum(['normal', 'force']),
+      instance: z
+        .strictObject({
+          pid: z.number().int().positive().optional(),
+          port: z.number().int().positive().optional(),
+          generation: z.string().min(1).optional()
+        })
+        .optional(),
+      source: z.literal('user_relay')
+    }),
+    { ...setupWrite, destructiveHint: true },
+    (args, context) =>
+      stopLocalService({
+        mode: args.mode,
+        instance: args.instance,
+        signal: context.signal,
+        stop: context.stopService
+      })
+  ),
   localDiscovery(
     'list_capabilities',
     'List exposed capabilities by group. Optionally check the selected service for advertised support.',
@@ -1280,7 +1308,8 @@ export const invokeAgentCapability = async (
     registryRoot,
     mcpVersion,
     mcpCapabilityDigests,
-    startService
+    startService,
+    stopService
   }
 ) => {
   const entry = getCapability(name, exposure, mcpGroup)
@@ -1304,6 +1333,7 @@ export const invokeAgentCapability = async (
     mcpCapabilityDigests,
     signal,
     startService,
+    stopService,
     hasCapability: (name) => isExposedHere(capabilities.get(name), exposure, mcpGroup),
     getClient: async (requestSignal = signal) => {
       requestSignal?.throwIfAborted()

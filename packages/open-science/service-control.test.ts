@@ -2,14 +2,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { getServiceStatus, startService } from './service-control.mjs'
+import { getServiceStatus, startService, stopService } from './service-control.mjs'
 
 const cleanup: string[] = []
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-const profile = async (state: Record<string, unknown>) => {
+const profile = async (state: Record<string, unknown>): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), 'open-science-service-control-'))
   cleanup.push(root)
   await writeFile(join(root, 'web-service.json'), JSON.stringify(state))
@@ -75,4 +75,23 @@ it('requires an explicit startup callback and preserves reuse information', asyn
       start: async () => ({ configRoot: '/profile', started: false })
     })
   ).resolves.toMatchObject({ status: 'running', profile: '/profile', started: false })
+})
+
+it('requires an explicit stop mode and relays the observed instance', async () => {
+  const stop = vi.fn(async ({ mode, instance }: { mode: string; instance: unknown }) => ({
+    status: 'stopped',
+    mode,
+    instance
+  }))
+  await expect(
+    stopService({ mode: 'force', instance: { pid: 12, port: 43123 }, stop })
+  ).resolves.toEqual({ status: 'stopped', mode: 'force', instance: { pid: 12, port: 43123 } })
+  expect(stop).toHaveBeenCalledWith({
+    mode: 'force',
+    instance: { pid: 12, port: 43123 },
+    signal: undefined
+  })
+  await expect(stopService({ mode: 'unknown', stop })).rejects.toMatchObject({
+    code: 'invalid_request'
+  })
 })
