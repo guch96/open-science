@@ -24,7 +24,8 @@ import {
   runTaskCommand as dispatchTaskCommand,
   startCommand,
   stopCommand,
-  statusCommand
+  statusCommand,
+  toAgentStopServiceResult
 } from './cli.mjs'
 
 const runTaskCommand = (
@@ -2308,13 +2309,7 @@ describe('task CLI', () => {
   })
 
   it('keeps capability management surfaces outside the CLI', async () => {
-    for (const command of [
-      'permission',
-      'specialist',
-      'compute',
-      'notebook-env',
-      'reviewer'
-    ]) {
+    for (const command of ['permission', 'specialist', 'compute', 'notebook-env', 'reviewer']) {
       await expect(runCli([command])).rejects.toThrow(`Unknown command: ${command}`)
     }
   })
@@ -2723,7 +2718,7 @@ describe('local service CLI status', () => {
       )
       if (exitAfter === undefined)
         await expect(stopping).rejects.toMatchObject({ code: 'service_stop_unconfirmed' })
-      else await expect(stopping).resolves.toBeUndefined()
+      else await expect(stopping).resolves.toMatchObject({ result: 'stopped' })
       expect(isAlive).toHaveBeenCalledWith(service.pid)
       if (exitAfter === undefined) expect(log).not.toHaveBeenCalled()
       else
@@ -2734,6 +2729,53 @@ describe('local service CLI status', () => {
       expect(clock).toBe(exitAfter ?? 42_000)
     }
   )
+
+  it('returns keep-alive revocation and binds agent stop to the observed instance', async () => {
+    const state = {
+      pid: 22222,
+      port: 12345,
+      generation: 'generation-1',
+      configRoot: '/private-fixture'
+    }
+    const service = {
+      pid: state.pid,
+      port: state.port,
+      generation: state.generation,
+      lifetime: { stopping: false }
+    }
+    const result = await stopCommand(
+      {
+        json: true,
+        instance: { pid: state.pid, port: state.port, generation: state.generation }
+      },
+      {
+        findServiceState: async () => state,
+        isAlive: () => true,
+        requestServiceLifetime: async () => service,
+        log: vi.fn()
+      }
+    )
+    expect(result).toMatchObject({ result: 'keep-alive-revoked' })
+    expect(toAgentStopServiceResult(result, { mode: 'normal', instance: state })).toEqual({
+      status: 'keep-alive-revoked',
+      mode: 'normal',
+      instance: state
+    })
+    await expect(
+      stopCommand(
+        {
+          json: true,
+          instance: { pid: state.pid, port: state.port + 1, generation: state.generation }
+        },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          requestServiceLifetime: async () => service,
+          log: vi.fn()
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
 
   it('reports a live but unreachable service as unknown rather than stopped', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }

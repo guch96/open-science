@@ -316,6 +316,32 @@ export class OpenScienceClient {
     return this.request('/api/v1/runtimes', { ...options, method: 'GET' })
   }
 
+  listComputeHosts(request = {}, options) {
+    const query = new URLSearchParams()
+    if (request.cursor !== undefined) query.set('cursor', request.cursor)
+    if (request.limit !== undefined) query.set('limit', String(request.limit))
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return this.request(`/api/v1/compute/hosts${suffix}`, { ...options, method: 'GET' })
+  }
+
+  saveComputeHost(request, options) {
+    return this.request('/api/v1/compute/hosts', { ...options, method: 'PUT', body: request })
+  }
+
+  testComputeHost(providerId, options) {
+    return this.request(`/api/v1/compute/hosts/${encodeURIComponent(providerId)}/test`, {
+      ...options,
+      method: 'POST'
+    })
+  }
+
+  removeComputeHost(providerId, options) {
+    return this.request(`/api/v1/compute/hosts/${encodeURIComponent(providerId)}`, {
+      ...options,
+      method: 'DELETE'
+    })
+  }
+
   listConnectors(options) {
     return this.request(`/api/v1/connectors`, { ...options, method: 'GET' })
   }

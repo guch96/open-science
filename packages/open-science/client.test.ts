@@ -283,6 +283,7 @@ describe('OpenScienceClient', () => {
         'listProjectFiles',
         'readProjectFile',
         'listRuntimes',
+        'listComputeHosts',
         'createProject',
         'updateProject',
         'getProjectSessionDefaults',
@@ -297,6 +298,7 @@ describe('OpenScienceClient', () => {
         'getSessionUrl',
         'getNotebookRunDetail',
         'releaseNotebookResources',
+        'removeComputeHost',
         'switchSessionBranch',
         'getSession',
         'getSessionConfiguration',
@@ -321,7 +323,9 @@ describe('OpenScienceClient', () => {
         'respondPermission',
         'answerQuestion',
         'respondSessionPlan',
+        'saveComputeHost',
         'submitRun',
+        'testComputeHost',
         'getSubmission',
         'continueNotebook',
         'waitForSubmission',
@@ -397,6 +401,59 @@ describe('OpenScienceClient', () => {
       'GET',
       'PATCH'
     ])
+  })
+
+  it('uses the local Compute Host management endpoints', async () => {
+    const fetch = vi.fn(async () =>
+      response(200, {
+        data: {
+          providerId: 'ssh:cluster/1',
+          displayName: 'Cluster',
+          sshAlias: 'cluster'
+        }
+      })
+    )
+    const client = new OpenScienceClient({
+      baseUrl: 'http://127.0.0.1:44100',
+      token: 'secret-token',
+      fetch
+    })
+
+    await client.listComputeHosts()
+    await client.listComputeHosts({ cursor: '1', limit: 2 })
+    await client.saveComputeHost({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'slurm'
+    })
+    await client.testComputeHost('ssh:cluster/1')
+    await client.removeComputeHost('ssh:cluster/1')
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'http://127.0.0.1:44100/api/v1/compute/hosts',
+      'http://127.0.0.1:44100/api/v1/compute/hosts?cursor=1&limit=2',
+      'http://127.0.0.1:44100/api/v1/compute/hosts',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1/test',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1'
+    ])
+    expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'PUT',
+      'POST',
+      'DELETE'
+    ])
+    expect(JSON.parse(fetch.mock.calls[2]?.[1]?.body as string)).toEqual({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'slurm'
+    })
   })
 
   it('checks the returned Session association even if the service ignores the Project query', async () => {

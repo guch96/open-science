@@ -180,3 +180,116 @@ describe('HeadlessTaskApi Notebook execution', () => {
     )
   })
 })
+
+describe('HeadlessTaskApi Compute Host management', () => {
+  const host = {
+    id: 'host-1',
+    providerId: 'ssh:cluster',
+    displayName: 'Cluster',
+    shape: 'direct_ssh' as const,
+    executionMode: 'direct_ssh' as const,
+    sshAlias: 'cluster',
+    sshOverrides: undefined,
+    authentication: undefined,
+    scratchRoot: undefined,
+    scratchPinned: false,
+    concurrencyLimit: undefined,
+    probeResult: undefined,
+    detailsDoc: '',
+    detailsUpdatedAt: undefined,
+    detailsUpdatedBy: undefined,
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  it('projects non-secret host operations and retains hosts blocked by jobs', async () => {
+    const compute = {
+      list: vi.fn(async () => [host]),
+      save: vi.fn(async () => host),
+      probe: vi.fn(async () => ({ ok: true, probedAt: 'now', exitCode: 0, errorTail: null })),
+      deletionStatus: vi.fn(async () => ({
+        blockedByJobs: true,
+        blockingJobs: [
+          {
+            jobId: 'job-1',
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            status: 'running' as const,
+            intent: 'research',
+            createdAt: 1
+          }
+        ]
+      })),
+      delete: vi.fn()
+    }
+    const api = new HeadlessTaskApi({ commands: commands(session()), agent: {} as never, compute })
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+
+    await expect(api.runWithCallerContext(caller, () => api.listComputeHosts())).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: host.providerId, sshAlias: host.sshAlias })]
+    })
+    await expect(
+      api.runWithCallerContext(caller, () => api.saveComputeHost({ sshAlias: 'cluster' }))
+    ).resolves.toEqual(expect.objectContaining({ providerId: host.providerId }))
+    await expect(
+      api.runWithCallerContext(caller, () => api.testComputeHost({ providerId: host.providerId }))
+    ).resolves.toMatchObject({ providerId: host.providerId, probe: { ok: true } })
+    await expect(
+      api.runWithCallerContext(caller, () => api.removeComputeHost({ providerId: host.providerId }))
+    ).resolves.toMatchObject({
+      providerId: host.providerId,
+      removed: false,
+      blockedByJobs: true,
+      blockingJobs: [expect.objectContaining({ jobId: 'job-1' })]
+    })
+    expect(compute.delete).not.toHaveBeenCalled()
+  })
+
+  it('paginates Compute Host listings with a stable offset cursor', async () => {
+    const second = { ...host, providerId: 'ssh:cluster/2', sshAlias: 'cluster-2' }
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host, second]),
+        save: vi.fn(),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+
+    await expect(
+      api.runWithCallerContext(caller, () => api.listComputeHosts({ limit: 1 }))
+    ).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: host.providerId })],
+      nextCursor: '1'
+    })
+    await expect(
+      api.runWithCallerContext(caller, () => api.listComputeHosts({ cursor: '1', limit: 1 }))
+    ).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: second.providerId })]
+    })
+  })
+
+  it('rejects Compute Host operations from remote callers', async () => {
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(),
+        save: vi.fn(),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+    await expect(
+      api.runWithCallerContext(
+        createTaskCallerContext({ location: 'remote', authenticatedLocalBearer: false }),
+        () => api.listComputeHosts()
+      )
+    ).rejects.toMatchObject({ code: 'task_relay_required' })
+  })
+})

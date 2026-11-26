@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
+import type { ComputeHost } from '@aipoch/compute'
 import type { BootstrapRequest, BootstrapResult } from '../../shared/bootstrap'
 import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
@@ -76,6 +77,13 @@ import type {
   ReadProjectFileRequest,
   ReadProjectFileResult
 } from '../../shared/project-files'
+import type {
+  ComputeHostPage,
+  ComputeHostAgentView,
+  ComputeHostRemovalResult,
+  ComputeHostTestResult,
+  SaveComputeHostRequest
+} from '../../shared/compute'
 import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
@@ -197,6 +205,35 @@ const projectFileReadRequest = z.strictObject({
   sourceVersionId: z.string().trim().min(1).max(512),
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
+const computeHostSaveRequest = z
+  .strictObject({
+    providerId: z.string().trim().min(1).max(512).optional(),
+    sshAlias: z.string().trim().min(1).max(256).optional(),
+    displayName: z.string().trim().min(1).max(256).optional(),
+    user: z.string().trim().min(1).max(256).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    identityFile: z.string().trim().min(1).max(4096).optional(),
+    executionMode: z.enum(['direct_ssh', 'slurm']).optional()
+  })
+  .refine((value) => value.providerId !== undefined || value.sshAlias !== undefined)
+const computeHostIdRequest = z.strictObject({
+  providerId: z.string().trim().min(1).max(512)
+})
+const computeHostListRequest = z.strictObject({
+  cursor: z.string().regex(/^\d+$/).optional(),
+  limit: z.number().int().min(1).max(100).default(20)
+})
+
+const projectComputeHost = (host: ComputeHost): ComputeHostAgentView => ({
+  providerId: host.providerId,
+  displayName: host.displayName,
+  sshAlias: host.sshAlias,
+  shape: host.shape,
+  executionMode: host.executionMode === 'slurm' ? 'slurm' : 'direct_ssh',
+  ...(host.sshOverrides ? { sshOverrides: host.sshOverrides } : {}),
+  ...(host.authentication ? { authentication: host.authentication } : {}),
+  ...(host.probeResult ? { probeResult: host.probeResult } : {})
 })
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
@@ -365,6 +402,10 @@ type TaskNotebookRuntimes = Pick<
 type TaskApiPorts = {
   commands: ApplicationCommandByNameDispatcher
   agent: TaskAgentPort
+  compute?: Pick<
+    import('../compute/handler-contract').ComputeHandlers,
+    'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'
+  >
   notebook?: Pick<
     NotebookRuntimeService,
     | 'inspectTaskExecution'
@@ -824,6 +865,74 @@ class HeadlessTaskApi {
 
   listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
     return this.runner.listProjects(options)
+  }
+
+  async listComputeHosts(request: unknown = {}): Promise<ComputeHostPage> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify a numeric cursor and a limit from 1 to 100.'
+      )
+    const offset = parsed.data.cursor === undefined ? 0 : Number(parsed.data.cursor)
+    const hosts = (await compute.list()).map(projectComputeHost)
+    const page = hosts.slice(offset, offset + parsed.data.limit)
+    return {
+      hosts: page,
+      ...(offset + page.length < hosts.length ? { nextCursor: String(offset + page.length) } : {})
+    }
+  }
+
+  async saveComputeHost(request: unknown): Promise<ComputeHostAgentView> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostSaveRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify an SSH alias for a new Compute Host or a providerId for an existing host.'
+      )
+    const host = await compute.save(parsed.data as SaveComputeHostRequest)
+    return projectComputeHost(host)
+  }
+
+  async testComputeHost(request: unknown): Promise<ComputeHostTestResult> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostIdRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify the Compute Host providerId to test.')
+    const probe = await compute.probe(parsed.data.providerId)
+    return { providerId: parsed.data.providerId, probe }
+  }
+
+  async removeComputeHost(request: unknown): Promise<ComputeHostRemovalResult> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostIdRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify the Compute Host providerId to remove.')
+    const status = await compute.deletionStatus(parsed.data.providerId)
+    if (status.blockedByJobs) {
+      return {
+        providerId: parsed.data.providerId,
+        removed: false,
+        blockedByJobs: true,
+        ...(status.blockingJobs ? { blockingJobs: status.blockingJobs } : {})
+      }
+    }
+    await compute.delete(parsed.data.providerId, { allowPasswordCredentialDeletion: false })
+    return { providerId: parsed.data.providerId, removed: true, blockedByJobs: false }
   }
 
   listProjectFiles(request: unknown): Promise<ProjectFilesPage> {
@@ -3172,6 +3281,15 @@ class HeadlessTaskApi {
 
   private currentCallerContext(): CallerContext {
     return this.callerContexts.getStore() ?? TASK_CALLER_CONTEXT
+  }
+
+  private requireLocalComputeHostCaller(): void {
+    if (this.currentCallerContext().location !== 'local') {
+      throw new TaskRunnerError(
+        'task_relay_required',
+        'Compute Host management requires a local CLI or MCP connection.'
+      )
+    }
   }
 
   private withCurrentCaller<Result>(operation: () => Promise<Result>): Promise<Result> {

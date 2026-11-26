@@ -1223,13 +1223,36 @@ const findCurrentState = async (options, deps = DEFAULT_DEPS) => {
   return state ?? firstLiveState
 }
 
+const sameServiceInstance = (observed, current) =>
+  observed?.pid === current.pid &&
+  observed?.port === current.port &&
+  (observed?.generation === undefined ||
+    current?.generation === undefined ||
+    observed.generation === current.generation)
+
+export const toAgentStopServiceResult = (result, { mode, instance } = {}) => {
+  const status = result?.result ?? 'already-stopped'
+  return {
+    status,
+    mode,
+    instance: status === 'already-stopped' ? null : (instance ?? null),
+    ...(result?.completionStatus ? { completionStatus: result.completionStatus } : {}),
+    ...(result?.notice ? { notice: result.notice } : {})
+  }
+}
+
 export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
   if (!state) {
-    deps.log(
-      options.json ? JSON.stringify({ result: 'already-stopped' }) : 'Open-Science is not running.'
-    )
-    return
+    const result = { result: 'already-stopped' }
+    deps.log(options.json ? JSON.stringify(result) : 'Open-Science is not running.')
+    return result
+  }
+  if (options.instance && !sameServiceInstance(options.instance, state)) {
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
   }
   const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
     state.configRoot,
@@ -1238,12 +1261,13 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   )
   if (service) {
     if (!service.lifetime.stopping) {
+      const result = { result: 'keep-alive-revoked', ...service }
       deps.log(
         options.json
-          ? JSON.stringify({ result: 'keep-alive-revoked', ...service })
+          ? JSON.stringify(result)
           : 'Persistent running revoked. The local service remains running while an App is connected.'
       )
-      return
+      return result
     }
     if (!options.json) deps.log('Stopping the local service. Running tasks may be interrupted.')
     const confirmation = await (deps.waitForServiceStopped ?? waitForServiceStopped)(service, {
@@ -1261,12 +1285,13 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
         ),
         { code: 'service_stop_unconfirmed' }
       )
+    const result = { result: 'stopped', ...service }
     deps.log(
       options.json
-        ? JSON.stringify({ result: 'stopped', ...service })
+        ? JSON.stringify(result)
         : 'Local service stopped. Cleanup details are available in the service logs.'
     )
-    return
+    return result
   }
   if (options.force)
     throw new Error(
@@ -1325,6 +1350,7 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   )
   if (deps.setExitCode) deps.setExitCode(1)
   else process.exitCode = 1
+  return { result: 'shutdown-requested', completionStatus: 'unconfirmed', notice }
 }
 
 export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
@@ -1683,17 +1709,21 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     return { configRoot: state.configRoot, state, started: true }
   }
   const stopService = async ({ mode, instance, signal } = {}) => {
-    const state = await findServiceState({ override: options.configRoot })
-    if (!state) return { status: 'already-stopped', mode, instance: null }
-    await stopCommand(
-      { configRoot: options.configRoot, force: mode === 'force', json: true, signal },
+    const result = await stopCommand(
+      {
+        configRoot: options.configRoot,
+        force: mode === 'force',
+        json: true,
+        signal,
+        instance
+      },
       {
         ...DEFAULT_DEPS,
         log: () => {},
         sleep: (ms) => delay(ms, undefined, { signal })
       }
     )
-    return { status: 'stopped', mode, instance: instance ?? { pid: state.pid, port: state.port } }
+    return toAgentStopServiceResult(result, { mode, instance })
   }
   const [operand] = positionals
   if (command === 'doctor') {
@@ -2808,11 +2838,17 @@ export const runCli = async (argv = process.argv.slice(2)) => {
         return { configRoot: state.configRoot, state, started: true }
       },
       stopService: async ({ mode, instance, signal }) => {
-        await stopCommand(
-          { configRoot: options.configRoot, force: mode === 'force', json: true, signal },
+        const result = await stopCommand(
+          {
+            configRoot: options.configRoot,
+            force: mode === 'force',
+            json: true,
+            signal,
+            instance
+          },
           { ...DEFAULT_DEPS, log: () => {}, sleep: (ms) => delay(ms, undefined, { signal }) }
         )
-        return { status: 'stopped', mode, instance }
+        return toAgentStopServiceResult(result, { mode, instance })
       }
     })
   } else if (command === 'init') await initCommand(options)

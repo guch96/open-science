@@ -38,6 +38,15 @@ framework, Provider and model. The observable states are `requested`, `user_acti
 the target model were validated. A browser being opened is not completion; an expired or cancelled
 handoff must not silently switch accounts, activate a different model or start a new login.
 
+Handoff metadata is stored as version-1 JSON below the selected Profile's
+`.open-science-agent/handoffs` directory. The record contains only the Profile fingerprint,
+framework, Provider/model identifiers, the explicitly named non-secret `credentialRef` or
+`apiKeyEnv`, state and timestamps. Reads fail closed for malformed or unknown versions; there is no
+implicit migration or background cleanup. An expired record is marked when it is read, and explicit
+removal is idempotent. Removing the Profile's app-managed data removes these records with it; no
+process scan or credential-store cleanup is performed by the handoff helper. A future format change
+must add an explicit migration and compatibility test before changing the version literal.
+
 ## Evidence boundary
 
 The current repository contains deterministic adapter and provider tests plus non-secret provider

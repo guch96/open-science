@@ -5,6 +5,12 @@ import { z } from 'zod'
 import { artifactCapabilities } from './agent-artifacts.mjs'
 import { existingMcpCapabilities } from './agent-capabilities.mjs'
 import { inspectAgentDeliveryDirectory } from './agent-delivery-directory.mjs'
+import {
+  createModelHandoff,
+  loadModelHandoff,
+  MODEL_HANDOFF_METHODS,
+  updateModelHandoff
+} from './agent-model-handoff.mjs'
 import { projectAgentNotebookReadiness, readinessActions } from './agent-notebook-readiness.mjs'
 import { getAgentPackageCapabilities } from './agent-package-capabilities.mjs'
 import { openBrowser, providerTerminalAction, setupAction } from './agent-setup-action.mjs'
@@ -22,7 +28,7 @@ export const agentGuide = `# Open-Science for external agents
 
 Run the agent, the Open-Science service, and the MCP process on the same machine with access to the input and delivery files. A remote service path is not a file the agent can read.
 
-Install Open-Science with the application's installer or npm package. Start the selected profile with \`open-science start --no-open\`, or connect a local stdio MCP client to \`open-science mcp\` to start or reuse the service.
+Install Open-Science with the application's installer or npm package. Start the selected profile with \`open-science start --no-open\`, or connect a local stdio MCP client to \`open-science mcp\` and call \`start_service\` when the user requests startup.
 
 If Open-Science is not installed, ask whether the user wants Desktop or CLI. Desktop installation does not imply that CLI or MCP is available: on macOS and Linux, install the launcher from Settings > General > Command line tool, add its directory to PATH, open a new terminal, and recheck \`open-science version --json\`. On Windows, recheck the launcher in a new terminal after installation. Prefer Core MCP, then CLI, then Desktop's manual import. Installation, import, Fork and execution are separate user decisions.
 
@@ -33,6 +39,10 @@ Use the capability catalog and detail schemas to find the operations the install
 For the README setup request, install or connect MCP, discover capabilities, check readiness, and report what is missing and the next step. Keep the browser closed. If the user only asks where to act, give the page name or menu path. For requested setup changes, prefer the installed CLI or MCP capabilities. Use open_setup only when the user explicitly asks to open Web or when carrying out the chosen provider's sign-in flow requires a browser handoff.
 
 Use list_runtimes and list_providers to find the runtime, providers, and models supported by this version. Ask the user to choose when they have not made a selection. Select and prepare only an authorized runtime. For a custom API provider, collect the base URL, model ID, and exact API protocol in this conversation; for an official provider, use the vendor and region from discovery. Save and verify with save_api_provider. For a new API key, omit both apiKeyEnv and credentialRef: this is the default terminal handoff. If it returns enter_provider_credential, display its command verbatim for the user to run in a terminal on the Open-Science host; do not ask the user to choose an environment variable or credential reference first. After the user finishes, follow verify, and match the returned provider ID, model and lastValidated protocol. Use activate_provider only for the user's authorized selection and with the active selection you observed before setup. Use configure_provider for the offered keyless option. Set credentialRef or apiKeyEnv only when the user explicitly names an existing one. Never request a secret in chat or pass its value as a tool argument. For OAuth, use the supported sign-in handoff and let the user complete consent. Recheck the same profile afterward.
+
+For model connection choices, call list_model_connection_options for the selected framework. It reports only compatible, lastValidated non-secret candidates and the five supported methods. For reuse_agent_api_configuration, the user must name exactly one available credentialRef or apiKeyEnv; the handoff checks that reference in the local process and never treats an API Provider alone as reusable Agent configuration. Begin a user handoff with begin_model_connection_handoff and retain its handoffId; for a new API key, pass that handoffId to save_api_provider so the later Provider and activation remain linked. Query get_model_connection_handoff after the user or local terminal completes the action, and use cancel_model_connection_handoff when the user cancels. The only successful state is completed after the same Profile, Provider, model and validation evidence are observed. requested and user_action_required are pending, launch_requested only means that a page was opened, and expired or failed must not trigger a silent retry or account switch. These records never contain keys, tokens, credential contents or one-time authentication material.
+
+For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
 
 Notebook status includes Python and R. For a general setup request, report both without picking or installing a language. Check the requested language before research. With authorization, prepare that language using prepare_notebook_environment. Generate and keep an operationId before submitting. After a timeout or disconnect, call get_notebook_environment_operation with the same language and ID. To cancel, use cancel_notebook_environment_operation with that same target and check the result. Use repair_notebook_environment only for a requested repair of the selected app-managed default environment. Recheck readiness after installation: environment setup, binding approval and Notebook execution are separate. System dependencies, isolation and memory can still block execution independently.
 
@@ -131,6 +141,21 @@ const policies = {
     'agent',
     'The selected provider and model did not pass validation. Check the reported category and recheck provider options before retrying.',
     { action: 'list_providers' }
+  ],
+  handoff_not_found: [
+    'agent',
+    'The model connection handoff was not found in this Profile. Start a new handoff or check the original Profile.',
+    { action: 'list_model_connection_options' }
+  ],
+  handoff_profile_mismatch: [
+    'agent',
+    'The model connection handoff belongs to a different Profile and cannot be queried here.',
+    { action: 'list_model_connection_options' }
+  ],
+  handoff_failed: [
+    'service',
+    'The model connection handoff record could not be read safely. Inspect the selected Profile before retrying.',
+    { action: 'list_model_connection_options' }
   ],
   bootstrap_failed: [
     'service',
@@ -539,13 +564,13 @@ const describe = (entry) => ({
 // MCP requires the root input schema to declare an object even when Zod emits an object-only union.
 export const agentInputSchema = ({ inputSchema }) => {
   const schema = z.toJSONSchema(inputSchema, { io: 'input' })
-  if (!schema.type && schema.oneOf?.every((variant) => variant?.type === 'object')) {
-    const propertyNames = new Set(
-      schema.oneOf.flatMap((variant) => Object.keys(variant.properties ?? {}))
-    )
+  const unionKey = schema.oneOf ? 'oneOf' : schema.anyOf ? 'anyOf' : undefined
+  const union = unionKey ? schema[unionKey] : undefined
+  if (!schema.type && union?.every((variant) => variant?.type === 'object')) {
+    const propertyNames = new Set(union.flatMap((variant) => Object.keys(variant.properties ?? {})))
     const properties = Object.fromEntries(
       [...propertyNames].map((name) => {
-        const variants = schema.oneOf.map((variant) => variant.properties?.[name]).filter(Boolean)
+        const variants = union.map((variant) => variant.properties?.[name]).filter(Boolean)
         const constants = variants
           .map((variant) => variant.const)
           .filter((value) => value !== undefined)
@@ -774,6 +799,25 @@ async function setupClient({ getClient, signal }, marker) {
   return client
 }
 
+const computeHostSaveFields = {
+  displayName: z.string().trim().min(1).max(256).optional(),
+  user: z.string().trim().min(1).max(256).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  identityFile: z.string().trim().min(1).max(4096).optional(),
+  executionMode: z.enum(['direct_ssh', 'slurm']).optional()
+}
+const computeHostSave = z.union([
+  z.strictObject({
+    sshAlias: z.string().trim().min(1).max(256),
+    ...computeHostSaveFields
+  }),
+  z.strictObject({
+    providerId: safeId,
+    ...computeHostSaveFields
+  })
+])
+const computeHostId = z.strictObject({ providerId: safeId })
+
 async function bootstrapSetup(request, { timeoutMs }, context) {
   const { getClient, signal } = context
   const client = await setupClient({ getClient, signal }, 'agent-setup')
@@ -836,6 +880,377 @@ const credentialTarget = async (draft, providerId, context, client) => {
   const parsed = z.object({ protocol: providerProtocol, endpoint: z.url() }).safeParse(result)
   if (!parsed.success) throw new AgentError('bootstrap_failed')
   return parsed.data
+}
+
+const modelConnectionMethodInput = z.enum(MODEL_HANDOFF_METHODS)
+const modelConnectionMethodsWithProvider = new Set([
+  'reuse_agent_subscription',
+  'reuse_agent_api_configuration'
+])
+const subscriptionAuthentication = new Set(['user-sign-in', 'app-managed'])
+const modelHandoffAuthenticationAllowed = (method, authentication) => {
+  if (method === 'reuse_agent_subscription' || method === 'open_science_subscription')
+    return subscriptionAuthentication.has(authentication)
+  if (method === 'reuse_agent_api_configuration' || method === 'new_api_key')
+    return authentication === 'api'
+  return true
+}
+
+const providerOptionsForModelConnection = async (framework, context) => {
+  const client = await context.getClient()
+  const options = await providerSetup({ action: 'provider-options', framework }, context, client)
+  return { client, options, profile: client.configRoot ?? context.configRoot }
+}
+
+const projectProviderOptions = (options) =>
+  options.providers.map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    type: provider.type,
+    authentication: provider.authentication,
+    models: provider.models.map(({ id, compatible, apiEndpoints, credentialRequired }) => ({
+      id,
+      compatible,
+      apiEndpoints,
+      credentialRequired
+    })),
+    ...(provider.lastValidated ? { lastValidated: provider.lastValidated } : {})
+  }))
+
+const verifiedProviderCandidates = (options) =>
+  options.providers.flatMap((provider) =>
+    provider.models
+      .filter(
+        (model) =>
+          model.compatible &&
+          provider.lastValidated?.model === model.id &&
+          provider.lastValidated?.protocol
+      )
+      .map((model) => ({
+        providerId: provider.id,
+        providerName: provider.name,
+        model: model.id,
+        authentication: provider.authentication,
+        protocol: provider.lastValidated.protocol,
+        active: options.active.providerId === provider.id && options.active.model === model.id
+      }))
+  )
+
+const modelConnectionOptions = (framework, profile, options) => {
+  const candidates = verifiedProviderCandidates(options)
+  const apiCandidates = candidates.filter(({ authentication }) => authentication === 'api')
+  const next = (action, arguments_) => ({
+    action,
+    ...(arguments_ ? { arguments: arguments_ } : {})
+  })
+  return {
+    profile,
+    framework,
+    active: options.active,
+    providers: projectProviderOptions(options),
+    methods: [
+      {
+        method: 'reuse_agent_subscription',
+        status: 'user_action_required',
+        candidates: [],
+        reason: 'subscription_harness_verification_required',
+        next: [next('list_providers')]
+      },
+      {
+        method: 'reuse_agent_api_configuration',
+        status: 'user_action_required',
+        candidates: apiCandidates,
+        reason: 'credential_reference_required',
+        next: [next('begin_model_connection_handoff'), next('save_api_provider')]
+      },
+      {
+        method: 'new_api_key',
+        status: 'available',
+        candidates: [],
+        next: [next('save_api_provider')]
+      },
+      {
+        method: 'open_science_subscription',
+        status: 'user_action_required',
+        candidates: [],
+        reason: 'user_sign_in_required',
+        next: [next('open_setup', { section: 'model' })]
+      },
+      {
+        method: 'existing_or_manual_configuration',
+        status: 'available',
+        candidates,
+        next: [next('list_providers'), next('open_setup', { section: 'model' })]
+      }
+    ]
+  }
+}
+
+const handoffNext = (record) => {
+  if (record.method === 'new_api_key')
+    return {
+      action: 'save_api_provider',
+      handoffId: record.handoffId
+    }
+  if (record.method === 'reuse_agent_api_configuration')
+    return {
+      action: 'list_providers',
+      arguments: { framework: record.framework },
+      handoffId: record.handoffId
+    }
+  return {
+    action: 'open_setup',
+    arguments: { section: 'model', handoffId: record.handoffId },
+    handoffId: record.handoffId
+  }
+}
+
+const projectHandoff = (record, extra = {}) => ({
+  handoffId: record.handoffId,
+  profileFingerprint: record.profileFingerprint,
+  framework: record.framework,
+  method: record.method,
+  status: record.status,
+  ...(record.providerId ? { providerId: record.providerId } : {}),
+  ...(record.model ? { model: record.model } : {}),
+  ...(record.failureCode ? { failureCode: record.failureCode } : {}),
+  ...(record.status === 'requested' || record.status === 'user_action_required'
+    ? { next: [handoffNext(record)] }
+    : {}),
+  ...extra
+})
+
+const loadHandoffOrAgentError = async (profile, handoffId) => {
+  try {
+    return await loadModelHandoff({ profile, handoffId })
+  } catch (error) {
+    throw new AgentError(error?.code ?? 'handoff_failed', { requiresUser: false })
+  }
+}
+
+const beginModelConnectionHandoff = async (args, context) => {
+  const { options, profile } = await providerOptionsForModelConnection(args.framework, context)
+  if (args.apiKeyEnv && args.credentialRef)
+    throw new AgentError('invalid_request', {
+      message: 'Choose either an API key environment variable or a credential reference.'
+    })
+  if (args.method !== 'reuse_agent_api_configuration' && (args.apiKeyEnv || args.credentialRef))
+    throw new AgentError('invalid_request', {
+      message: 'Credential references are only valid for API configuration reuse.'
+    })
+  if (args.method === 'reuse_agent_api_configuration') {
+    if (!args.apiKeyEnv && !args.credentialRef)
+      throw new AgentError('invalid_request', {
+        message: 'Name an available apiKeyEnv or credentialRef for API configuration reuse.'
+      })
+    if (
+      args.credentialRef &&
+      !(
+        Array.isArray(options.credentialRefs) &&
+        options.credentialRefs.some(({ id }) => id === args.credentialRef)
+      )
+    )
+      throw new AgentError('invalid_request', {
+        message: 'The selected credential reference is not available in this Profile.'
+      })
+    if (args.apiKeyEnv && !process.env[args.apiKeyEnv]?.trim())
+      throw new AgentError('invalid_request', {
+        message: 'The selected API key environment variable is not available to this process.'
+      })
+  }
+  let provider
+  let model = args.model
+  if (args.providerId) {
+    provider = options.providers.find(({ id }) => id === args.providerId)
+    if (!provider) throw new AgentError('invalid_request', { message: 'Provider was not found.' })
+    if (!modelHandoffAuthenticationAllowed(args.method, provider.authentication))
+      throw new AgentError('invalid_request', {
+        message: 'The selected Provider authentication does not match this connection method.'
+      })
+    if (!model)
+      model = provider.lastValidated?.model ?? provider.models.find((item) => item.compatible)?.id
+    if (model && !provider.models.some((item) => item.id === model))
+      throw new AgentError('invalid_request', {
+        message: 'Model was not found for the selected Provider.'
+      })
+  }
+  if (modelConnectionMethodsWithProvider.has(args.method) && (!args.providerId || !model))
+    throw new AgentError('invalid_request', {
+      message: 'Choose a Provider and model for this connection method.'
+    })
+  const record = await createModelHandoff({
+    profile,
+    framework: args.framework,
+    method: args.method,
+    ...(args.providerId ? { providerId: args.providerId } : {}),
+    ...(model ? { model } : {}),
+    ...(args.apiKeyEnv ? { apiKeyEnv: args.apiKeyEnv } : {}),
+    ...(args.credentialRef ? { credentialRef: args.credentialRef } : {})
+  })
+  return projectHandoff(record, { profile })
+}
+
+const getModelConnectionHandoff = async ({ handoffId }, context) => {
+  const client = await context.getClient()
+  const profile = client.configRoot ?? context.configRoot
+  const record = await loadHandoffOrAgentError(profile, handoffId)
+  if (['completed', 'cancelled', 'expired', 'failed'].includes(record.status))
+    return projectHandoff(record, { profile })
+  let options
+  try {
+    options = await providerSetup(
+      { action: 'provider-options', framework: record.framework },
+      context,
+      client
+    )
+  } catch (error) {
+    const failureCode =
+      error instanceof AgentError && /^[a-z][a-z0-9_]{1,63}$/.test(error.details.code)
+        ? error.details.code
+        : 'provider_options_unavailable'
+    const failed = await updateModelHandoff({
+      profile,
+      record,
+      status: 'failed',
+      failureCode
+    })
+    return projectHandoff(failed, { profile })
+  }
+  if (!record.providerId || !record.model) {
+    const activeCandidate = verifiedProviderCandidates(options).find(
+      ({ active, authentication }) =>
+        active &&
+        record.method !== 'new_api_key' &&
+        modelHandoffAuthenticationAllowed(record.method, authentication)
+    )
+    if (activeCandidate) {
+      const completed = await updateModelHandoff({
+        profile,
+        record,
+        status: 'completed',
+        providerId: activeCandidate.providerId,
+        model: activeCandidate.model
+      })
+      return projectHandoff(completed, {
+        profile,
+        observed: {
+          providerId: activeCandidate.providerId,
+          model: activeCandidate.model,
+          active: true,
+          validated: true
+        }
+      })
+    }
+    const pending = await updateModelHandoff({
+      profile,
+      record,
+      status: 'user_action_required'
+    })
+    return projectHandoff(pending, {
+      profile,
+      observed: {
+        activeProviderId: options.active.providerId,
+        activeModel: options.active.model,
+        active: false,
+        validated: false
+      }
+    })
+  }
+  const provider = options.providers.find(({ id }) => id === record.providerId)
+  if (!provider) {
+    const failed = await updateModelHandoff({
+      profile,
+      record,
+      status: 'failed',
+      failureCode: 'target_provider_missing'
+    })
+    return projectHandoff(failed, { profile })
+  }
+  if (record.method === 'reuse_agent_api_configuration') {
+    const referenceAvailable = record.credentialRef
+      ? Array.isArray(options.credentialRefs) &&
+        options.credentialRefs.some(({ id }) => id === record.credentialRef)
+      : Boolean(record.apiKeyEnv && process.env[record.apiKeyEnv]?.trim())
+    if (!referenceAvailable) {
+      const failed = await updateModelHandoff({
+        profile,
+        record,
+        status: 'failed',
+        failureCode: 'credential_reference_unavailable'
+      })
+      return projectHandoff(failed, { profile })
+    }
+  }
+  if (!modelHandoffAuthenticationAllowed(record.method, provider.authentication)) {
+    const failed = await updateModelHandoff({
+      profile,
+      record,
+      status: 'failed',
+      failureCode: 'target_authentication_mismatch'
+    })
+    return projectHandoff(failed, { profile })
+  }
+  const model = provider.models.find(({ id }) => id === record.model)
+  if (!model || !model.compatible) {
+    const failed = await updateModelHandoff({
+      profile,
+      record,
+      status: 'failed',
+      failureCode: 'target_model_unavailable'
+    })
+    return projectHandoff(failed, { profile })
+  }
+  const validated = provider.lastValidated?.model === record.model
+  const active =
+    options.active.providerId === record.providerId && options.active.model === record.model
+  if (validated && active) {
+    const completed = await updateModelHandoff({ profile, record, status: 'completed' })
+    return projectHandoff(completed, {
+      profile,
+      observed: { providerId: record.providerId, model: record.model, active, validated: true }
+    })
+  }
+  const pending = await updateModelHandoff({
+    profile,
+    record,
+    status: 'user_action_required'
+  })
+  return projectHandoff(pending, {
+    profile,
+    observed: {
+      providerId: record.providerId,
+      model: record.model,
+      active,
+      validated,
+      ...(validated && !active
+        ? {
+            next: [
+              {
+                action: 'activate_provider',
+                arguments: {
+                  framework: record.framework,
+                  providerId: record.providerId,
+                  model: record.model,
+                  expectedActiveProviderId: options.active.providerId,
+                  expectedActiveModel: options.active.model
+                }
+              }
+            ]
+          }
+        : {})
+    }
+  })
+}
+
+const cancelModelConnectionHandoff = async ({ handoffId }, context) => {
+  const client = await context.getClient()
+  const profile = client.configRoot ?? context.configRoot
+  const record = await loadHandoffOrAgentError(profile, handoffId)
+  if (['completed', 'cancelled', 'expired', 'failed'].includes(record.status))
+    return projectHandoff(record, { profile })
+  return projectHandoff(await updateModelHandoff({ profile, record, status: 'cancelled' }), {
+    profile
+  })
 }
 
 export const saveProviderInTerminal = async (
@@ -982,18 +1397,17 @@ const definitions = [
     'Stop the selected local Profile service after the external Agent has relayed the user choice. The mode and observed instance are required; normal and force have different impact and are never inferred.',
     z.strictObject({
       mode: z.enum(['normal', 'force']),
-      instance: z
-        .strictObject({
-          pid: z.number().int().positive().optional(),
-          port: z.number().int().positive().optional(),
-          generation: z.string().min(1).optional()
-        })
-        .optional(),
+      instance: z.strictObject({
+        pid: z.number().int().positive(),
+        port: z.number().int().positive(),
+        generation: z.string().min(1).optional()
+      }),
       source: z.literal('user_relay')
     }),
     { ...setupWrite, destructiveHint: true },
     (args, context) =>
       stopLocalService({
+        configRoot: context.configRoot,
         mode: args.mode,
         instance: args.instance,
         signal: context.signal,
@@ -1084,6 +1498,63 @@ const definitions = [
     handler: (args, context) => providerSetup({ action: 'provider-options', ...args }, context)
   },
   {
+    name: 'list_model_connection_options',
+    group: 'setup',
+    description:
+      'List five ways to connect Open-Science to a model for one framework. Returns only non-secret Provider, model, authentication and validation facts. A candidate is never reported as usable without matching compatibility and lastValidated evidence.',
+    inputSchema: z.strictObject({ framework: frameworkInput }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'provider-setup',
+    handler: async ({ framework }, context) => {
+      const { options, profile } = await providerOptionsForModelConnection(framework, context)
+      return modelConnectionOptions(framework, profile, options)
+    }
+  },
+  {
+    name: 'begin_model_connection_handoff',
+    group: 'setup',
+    description:
+      'Create a Profile-bound model connection handoff record without accepting a secret. It returns requested status and the next user or Agent action. Query get_model_connection_handoff after the action completes.',
+    inputSchema: z.strictObject({
+      framework: frameworkInput,
+      method: modelConnectionMethodInput,
+      providerId: safeId.optional(),
+      model: z.string().trim().min(1).max(512).optional(),
+      apiKeyEnv: z
+        .string()
+        .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
+        .optional(),
+      credentialRef: safeId.optional()
+    }),
+    annotations: setupWrite,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'provider-setup',
+    handler: beginModelConnectionHandoff
+  },
+  {
+    name: 'get_model_connection_handoff',
+    group: 'setup',
+    description:
+      'Read one Profile-bound model connection handoff. It rechecks the same framework, Provider, model validation and active selection, and returns requested, user_action_required, completed, cancelled, expired or failed without exposing credentials.',
+    inputSchema: z.strictObject({ handoffId: z.uuid() }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'provider-setup',
+    handler: getModelConnectionHandoff
+  },
+  {
+    name: 'cancel_model_connection_handoff',
+    group: 'setup',
+    description:
+      'Cancel a requested or user-action-required model connection handoff in the selected Profile. It never revokes credentials or changes the active Provider.',
+    inputSchema: z.strictObject({ handoffId: z.uuid() }),
+    annotations: { ...setupWrite, destructiveHint: false, idempotentHint: true },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'provider-setup',
+    handler: cancelModelConnectionHandoff
+  },
+  {
     name: 'save_api_provider',
     group: 'setup',
     description:
@@ -1100,12 +1571,13 @@ const definitions = [
         .describe(
           'Existing credential reference explicitly chosen by the user; omit for the default terminal handoff.'
         )
-        .optional()
+        .optional(),
+      handoffId: z.uuid().optional()
     }),
     annotations: { ...setupWrite, idempotentHint: false },
     exposure: { cli: true, mcp: true },
     serviceCapability: 'provider-setup',
-    handler: async ({ apiKeyEnv, credentialRef, ...draft }, context) => {
+    handler: async ({ apiKeyEnv, credentialRef, handoffId, ...draft }, context) => {
       if (
         (apiKeyEnv && credentialRef) ||
         (draft.providerType === 'official'
@@ -1117,14 +1589,39 @@ const definitions = [
       if (key && Buffer.byteLength(key, 'utf8') > 8192)
         throw new AgentError('credential_invalid', { requiresUser: true })
       const client = await setupClient(context, 'provider-setup')
+      const handoff = handoffId
+        ? await loadHandoffOrAgentError(client.configRoot ?? context.configRoot, handoffId)
+        : undefined
+      if (
+        handoff &&
+        (handoff.method !== 'new_api_key' ||
+          handoff.framework !== draft.framework ||
+          ['completed', 'cancelled', 'expired', 'failed'].includes(handoff.status))
+      )
+        throw new AgentError('invalid_request', {
+          message: 'The supplied handoff does not target this API provider setup.'
+        })
+      if (handoff && handoff.method === 'new_api_key' && (apiKeyEnv || credentialRef))
+        throw new AgentError('invalid_request', {
+          message: 'A new API key handoff requires hidden local terminal input.'
+        })
       try {
         if (apiKeyEnv && !key)
           throw new AgentError('provider_credential_missing', { requiresUser: true })
-        return await providerSetup(
+        const saved = await providerSetup(
           { action: 'provider-save', ...draft, credentialRef, key },
           context,
           client
         )
+        if (!handoff || !saved.providerId) return saved
+        const updated = await updateModelHandoff({
+          profile: client.configRoot ?? context.configRoot,
+          record: handoff,
+          status: 'user_action_required',
+          providerId: saved.providerId,
+          model: draft.model
+        })
+        return { ...saved, handoffId: updated.handoffId }
       } catch (error) {
         if (
           key ||
@@ -1139,11 +1636,35 @@ const definitions = [
           throw error
         const providerId = randomUUID()
         const target = await credentialTarget(draft, providerId, context, client)
+        const targetHandoff = handoff
+          ? await updateModelHandoff({
+              profile: client.configRoot,
+              record: handoff,
+              status: 'user_action_required',
+              providerId,
+              model: draft.model
+            })
+          : await createModelHandoff({
+              profile: client.configRoot,
+              framework: draft.framework,
+              method: 'new_api_key',
+              providerId,
+              model: draft.model
+            })
         throw new AgentError('provider_credential_missing', {
           requiresUser: true,
+          handoffId: targetHandoff.handoffId,
           message:
             'Show the supplied terminal command to the user. They run it and enter the API key without echo. Afterward, check the exact target with the supplied verification action.',
-          next: [providerTerminalAction(client.configRoot, draft, providerId, target)]
+          next: [
+            providerTerminalAction(
+              client.configRoot,
+              draft,
+              providerId,
+              target,
+              targetHandoff.handoffId
+            )
+          ]
         })
       }
     }
@@ -1164,6 +1685,66 @@ const definitions = [
     exposure: { cli: true, mcp: true },
     serviceCapability: 'provider-setup',
     handler: (args, context) => providerSetup({ action: 'provider-activate', ...args }, context)
+  },
+  {
+    name: 'list_compute_hosts',
+    group: 'setup',
+    description:
+      'List SSH Compute Hosts in the selected local Profile. Returns only non-secret connection settings, authentication status and the latest probe; listing never connects to a host.',
+    inputSchema: z.strictObject({
+      cursor: z.string().regex(/^\d+$/).optional(),
+      limit: z.number().int().min(1).max(100).default(20)
+    }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async ({ cursor, limit }, context) =>
+      (await setupClient(context, 'compute-hosts')).listComputeHosts(
+        { cursor, limit },
+        { signal: context.signal }
+      )
+  },
+  {
+    name: 'save_compute_host',
+    group: 'setup',
+    description:
+      'Create or update one SSH Compute Host with a config alias and non-secret overrides. Passwords, private keys, credential bindings and authentication-mode changes remain local settings operations and are never accepted here.',
+    inputSchema: computeHostSave,
+    annotations: { ...setupWrite, idempotentHint: true, openWorldHint: false },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async (args, context) =>
+      (await setupClient(context, 'compute-hosts')).saveComputeHost(args, {
+        signal: context.signal
+      })
+  },
+  {
+    name: 'test_compute_host',
+    group: 'setup',
+    description:
+      'Connect to one configured SSH Compute Host and persist a bounded probe snapshot. Host-key confirmation and credential failures follow the local authentication service; this tool never accepts or returns a password or private key.',
+    inputSchema: computeHostId,
+    annotations: { ...setupWrite, idempotentHint: true, openWorldHint: true },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async ({ providerId }, context) =>
+      (await setupClient(context, 'compute-hosts')).testComputeHost(providerId, {
+        signal: context.signal
+      })
+  },
+  {
+    name: 'remove_compute_host',
+    group: 'setup',
+    description:
+      'Remove one configured SSH Compute Host after checking for blocking jobs. A host in use is retained and its blocking jobs are returned; local-only credential cleanup is never bypassed.',
+    inputSchema: computeHostId,
+    annotations: { ...setupWrite, destructiveHint: true, openWorldHint: false },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async ({ providerId }, context) =>
+      (await setupClient(context, 'compute-hosts')).removeComputeHost(providerId, {
+        signal: context.signal
+      })
   },
   {
     name: 'list_notebook_runtimes',
@@ -1277,20 +1858,36 @@ const definitions = [
     name: 'open_setup',
     group: 'setup',
     description:
-      'Open the authenticated local Open-Science Web app for this profile. Use only when the user explicitly asks to open Web or during requested setup of a chosen provider that requires a browser sign-in handoff. If asked only where to act, report the page or menu path. Set section to notebook for Settings > Runtimes. The private URL is not returned. The user completes sign-in and approvals.',
-    inputSchema: z.strictObject({ section: z.literal('notebook').optional() }),
+      'Open the authenticated local Open-Science Web app for this profile. Use only when the user explicitly asks to open Web or during requested setup of a chosen provider that requires a browser sign-in handoff. If asked only where to act, report the page or menu path. Set section to notebook for Settings > Runtimes or model for Settings > Model. A supplied handoffId is updated to user_action_required after the page launch, but launch_requested never proves authentication or model validation.',
+    inputSchema: z.strictObject({
+      section: z.enum(['notebook', 'model']).optional(),
+      handoffId: z.uuid().optional()
+    }),
     annotations: { ...setupWrite, idempotentHint: false },
     exposure: { cli: true, mcp: true },
     serviceCapability: 'doctor',
-    handler: async ({ section }, { getClient }) => {
+    handler: async ({ section, handoffId }, context) => {
+      const { getClient } = context
       const client = await getClient()
+      const profile = client.configRoot ?? context.configRoot
+      const record = handoffId ? await loadHandoffOrAgentError(profile, handoffId) : undefined
+      if (record && ['completed', 'cancelled', 'expired', 'failed'].includes(record.status))
+        throw new AgentError('invalid_request', {
+          message: 'This model connection handoff is no longer awaiting user action.'
+        })
       const url = new URL(client.baseUrl)
       if (!client.configRoot || url.protocol !== 'http:' || url.hostname !== '127.0.0.1')
         throw new AgentError('browser_unavailable')
       url.searchParams.set('token', client.token)
       if (section === 'notebook') url.searchParams.set('settings', 'runtimes')
+      if (section === 'model') url.searchParams.set('settings', 'model')
       if (!(await openBrowser(url.href))) throw new AgentError('browser_unavailable')
-      return { profile: client.configRoot, status: 'launch_requested' }
+      if (record) await updateModelHandoff({ profile, record, status: 'user_action_required' })
+      return {
+        profile: client.configRoot,
+        status: 'launch_requested',
+        ...(record ? { handoffId: record.handoffId, handoffStatus: 'user_action_required' } : {})
+      }
     }
   },
   ...existingMcpCapabilities,

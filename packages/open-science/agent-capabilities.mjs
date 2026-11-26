@@ -131,7 +131,7 @@ const addCapability = (
   refine,
   { serviceCapability, boundedWait = false } = {}
 ) => {
-  const schema = z.strictObject(shape)
+  const schema = shape instanceof z.ZodType ? shape : z.strictObject(shape)
   existingMcpCapabilities.push({
     name,
     group,
@@ -153,6 +153,17 @@ const addCapability = (
 const registerResource = (...definition) => addCapability({ cli: true, mcp: true }, ...definition)
 const historyScope = { projectId: projectId.max(512), sessionId: sessionId.max(512) }
 const historyCursor = z.string().min(1).max(2048)
+const notebookRunScope = {
+  ...historyScope,
+  branchId: id('Currently active Message Branch ID.').max(512)
+}
+const notebookRunLookup = z.union([
+  z.strictObject({ ...notebookRunScope, requestId }),
+  z.strictObject({
+    ...notebookRunScope,
+    runId: id('Notebook Run ID returned by list_notebook_runs.').max(512)
+  })
+])
 const projectFileSource = z.enum(['artifact', 'upload'])
 const projectFileCollection = z.union([
   z.strictObject({ kind: z.literal('all') }),
@@ -388,16 +399,17 @@ registerResource(
 registerResource(
   'get_notebook_run',
   'research',
-  'Read the durable result of an execute_notebook request by its original requestId. Use the same Project, Session and active Message Branch; do not submit a replacement when the result is pending or uncertain.',
-  {
-    requestId,
-    projectId,
-    sessionId,
-    branchId: id('Currently active Message Branch ID.').max(512)
-  },
+  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Both forms use the same Project, Session and active Message Branch; do not submit a replacement when the result is pending or uncertain.',
+  notebookRunLookup,
   read,
-  (client, { requestId, projectId, sessionId, branchId }, options) =>
-    client.getNotebookRun(requestId, { projectId, sessionId, branchId }, options),
+  (client, args, options) =>
+    'requestId' in args
+      ? client.getNotebookRun(
+          args.requestId,
+          { projectId: args.projectId, sessionId: args.sessionId, branchId: args.branchId },
+          options
+        )
+      : client.getNotebookRunDetail(args, options),
   undefined,
   { serviceCapability: 'notebook-execution' }
 )
@@ -442,20 +454,6 @@ registerResource(
   },
   read,
   (client, args, options) => client.listNotebookRuns(args, options),
-  undefined,
-  { serviceCapability: 'notebook-history' }
-)
-registerResource(
-  'get_notebook_run',
-  'research',
-  'Read one bounded historical Notebook Run by ID. Code and text are capped; image payloads are represented as deferred output references and no kernel is started.',
-  {
-    ...historyScope,
-    branchId: id('Message branch ID returned by list_session_branches.').max(512),
-    runId: id('Notebook Run ID returned by list_notebook_runs.').max(512)
-  },
-  read,
-  (client, args, options) => client.getNotebookRunDetail(args, options),
   undefined,
   { serviceCapability: 'notebook-history' }
 )

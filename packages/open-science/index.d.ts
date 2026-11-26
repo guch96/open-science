@@ -964,6 +964,73 @@ export type Artifact = {
   sha256?: string
 }
 
+export type ComputeHostAgentView = {
+  providerId: string
+  displayName: string
+  sshAlias: string
+  shape: 'direct_ssh' | 'scheduler_cluster' | 'bridge_runner'
+  executionMode: 'direct_ssh' | 'slurm'
+  sshOverrides?: { user?: string; port?: number; identityFile?: string }
+  authentication?: {
+    mode: 'ssh_config' | 'password'
+    credentialStatus: 'configured' | 'missing' | 'unavailable'
+    revision: number
+    lastVerifiedAt?: number
+  }
+  probeResult?: {
+    ok: boolean
+    probedAt: string
+    exitCode: number | null
+    errorTail: string | null
+    authenticationCode?: string
+    authenticationRevision?: number
+    sshConnected?: boolean
+    commandExecutable?: boolean
+    scratchWritable?: boolean
+    schedulerAvailable?: boolean
+    scratchPath?: string
+    os?: string
+    cpus?: number
+    memMib?: number
+    gpus?: Array<{ type: string; count: number }>
+    detectedScheduler?: 'slurm' | 'pbs' | 'lsf' | 'none'
+    controllerAvailable?: boolean
+    accountingAvailable?: boolean
+  }
+}
+
+export type SaveComputeHostRequest = {
+  providerId?: string
+  sshAlias?: string
+  displayName?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  executionMode?: 'direct_ssh' | 'slurm'
+}
+
+export type ComputeHostTestResult = {
+  providerId: string
+  probe: NonNullable<ComputeHostAgentView['probeResult']>
+}
+
+export type ListComputeHostsRequest = {
+  cursor?: string
+  limit?: number
+}
+
+export type ComputeHostPage = {
+  hosts: readonly ComputeHostAgentView[]
+  nextCursor?: string
+}
+
+export type ComputeHostRemovalResult = {
+  providerId: string
+  removed: boolean
+  blockedByJobs: boolean
+  blockingJobs?: Array<Record<string, unknown>>
+}
+
 /** Service-owned Literature records; the schema follows the running service version. */
 export type LiteratureItem = { id: string; item: Record<string, unknown> } & Record<string, unknown>
 
@@ -1076,6 +1143,16 @@ export class OpenScienceClient {
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
   listRuntimes(options?: RequestOptions): Promise<AgentRuntime[]>
+  listComputeHosts(
+    request?: ListComputeHostsRequest,
+    options?: RequestOptions
+  ): Promise<ComputeHostPage>
+  saveComputeHost(
+    request: SaveComputeHostRequest,
+    options?: RequestOptions
+  ): Promise<ComputeHostAgentView>
+  testComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostTestResult>
+  removeComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostRemovalResult>
   listConnectors(options?: RequestOptions): Promise<ConnectorsSnapshot>
   getConnector(
     id: string,

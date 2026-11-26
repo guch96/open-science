@@ -20,6 +20,19 @@ const serviceInstance = (state) => ({
   ...(typeof state.appVersion === 'string' ? { appVersion: state.appVersion } : {})
 })
 
+const serviceIdentity = (state) => ({
+  pid: state.pid,
+  port: state.port,
+  ...(typeof state.generation === 'string' ? { generation: state.generation } : {})
+})
+
+const sameServiceInstance = (observed, current) =>
+  observed?.pid === current.pid &&
+  observed?.port === current.port &&
+  (observed?.generation === undefined ||
+    current.generation === undefined ||
+    observed.generation === current.generation)
+
 const checkHealth = async (state, { fetch = globalThis.fetch, signal } = {}) => {
   if (!fetch) throw new Error('A Fetch implementation is required.')
   const token = await readWebToken(state.configRoot)
@@ -101,11 +114,23 @@ export const startService = async ({ signal, start } = {}) => {
   }
 }
 
-export const stopService = async ({ mode, instance, signal, stop } = {}) => {
+export const stopService = async ({ configRoot, mode, instance, signal, stop } = {}) => {
   if (mode !== 'normal' && mode !== 'force')
     throw Object.assign(new Error('Stop mode must be normal or force.'), {
       code: 'invalid_request'
     })
+  if (
+    !instance ||
+    !Number.isInteger(instance.pid) ||
+    instance.pid <= 0 ||
+    !Number.isInteger(instance.port) ||
+    instance.port <= 0
+  )
+    throw Object.assign(new Error('A current service instance (PID and port) is required.'), {
+      code: 'invalid_request'
+    })
+  const state = await findServiceState({ override: configRoot })
+  if (!state || !isAlive(state.pid)) return { status: 'already-stopped', mode, instance: null }
   if (typeof stop !== 'function')
     throw Object.assign(
       new Error('Explicit service shutdown is unavailable in this entry point.'),
@@ -113,5 +138,11 @@ export const stopService = async ({ mode, instance, signal, stop } = {}) => {
         code: 'unsupported_capability'
       }
     )
-  return stop({ mode, instance, signal })
+  const current = serviceIdentity(state)
+  if (!sameServiceInstance(instance, current))
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  return stop({ mode, instance: current, signal })
 }

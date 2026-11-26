@@ -18,7 +18,7 @@ import { loadOrCreateWebToken } from './auth'
 import type { ExternalWebAccess } from './external-access-contract'
 import { startWebHttpServer, type RunningWebServer } from './http-server'
 import { removeWebServiceState, writeWebServiceState, type WebServiceState } from './state-file'
-import { HeadlessTaskApi } from './task-api'
+import { HeadlessTaskApi, type TaskApiPorts } from './task-api'
 
 const log = createLogger('web-service')
 
@@ -83,6 +83,7 @@ const createWebServiceController = (
     applicationEvents,
     permissionApprovalPresence,
     taskAgent,
+    computeHosts,
     taskNotebook,
     taskNotebookEnvironment,
     taskNotebookRuntimes,
@@ -97,6 +98,7 @@ const createWebServiceController = (
     applicationEvents: ApplicationEventSource
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
+    computeHosts?: TaskApiPorts['compute']
     taskNotebook?: Pick<
       NotebookRuntimeService,
       'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
@@ -132,6 +134,7 @@ const createWebServiceController = (
     {
       commands: applicationCommands.task,
       agent: taskAgent,
+      compute: computeHosts,
       notebook: taskNotebook,
       notebookEnvironment: taskNotebookEnvironment,
       notebookRuntimes: taskNotebookRuntimes,

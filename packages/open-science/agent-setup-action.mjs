@@ -16,7 +16,13 @@ export const openBrowser = (url) => {
   })
 }
 
-export const providerTerminalAction = (profile, draft, providerId, { protocol, endpoint }) => {
+export const providerTerminalAction = (
+  profile,
+  draft,
+  providerId,
+  { protocol, endpoint },
+  handoffId
+) => {
   const argv = [
     cliPath,
     'provider',
@@ -43,7 +49,8 @@ export const providerTerminalAction = (profile, draft, providerId, { protocol, e
     shell: windows ? 'powershell' : 'posix',
     command: `${windows ? '& ' : ''}${[process.execPath, ...argv].map(quote).join(' ')}`,
     target: { profile, ...draft, providerId, protocol, endpoint },
-    verify: { action: 'list_providers', arguments: { framework: draft.framework } }
+    verify: { action: 'list_providers', arguments: { framework: draft.framework } },
+    ...(handoffId ? { handoffId } : {})
   }
 }
 

@@ -517,6 +517,180 @@ async function resourceAgents(
   }
 }
 
+it('exposes model connection candidates and handoff recovery through CLI and MCP', async () => {
+  const providerOptions = {
+    framework: 'open-science-agent',
+    selectedFramework: 'open-science-agent',
+    active: { providerId: 'provider-1', model: 'model-1' },
+    providers: [
+      {
+        id: 'provider-1',
+        name: 'Fixture provider',
+        type: 'official',
+        authentication: 'api',
+        models: [
+          {
+            id: 'model-1',
+            compatible: true,
+            apiEndpoints: ['responses'],
+            credentialRequired: true
+          }
+        ],
+        lastValidated: { model: 'model-1', protocol: 'responses' }
+      }
+    ],
+    official: [],
+    customProtocols: ['responses'],
+    credentialRefs: []
+  }
+  const agent = await resourceAgents(
+    async (request, response) => {
+      if (request.url !== '/api/v1/bootstrap') {
+        response.writeHead(404).end()
+        return
+      }
+      let text = ''
+      for await (const chunk of request) text += chunk
+      const input = JSON.parse(text)
+      if (input.action !== 'provider-options') {
+        response.writeHead(400).end(JSON.stringify({ error: { code: 'invalid_request' } }))
+        return
+      }
+      response.end(JSON.stringify({ data: { ok: true, providerOptions } }))
+    },
+    ['provider-setup']
+  )
+  const target = {
+    framework: 'open-science-agent',
+    method: 'existing_or_manual_configuration',
+    providerId: 'provider-1',
+    model: 'model-1'
+  }
+  const listed = await agent.cli('list_model_connection_options', {
+    framework: target.framework
+  })
+  expect(listed.result.methods).toHaveLength(5)
+  const started = await agent.cli('begin_model_connection_handoff', target)
+  const handoffId = (started.result as { handoffId: string }).handoffId
+  expect(started.result).toMatchObject({ status: 'requested', profile: agent.profile })
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'completed', handoffId, providerId: 'provider-1', model: 'model-1' }
+  })
+
+  const mcp = await agent.mcp('list_model_connection_options', {
+    framework: target.framework
+  })
+  expect(mcp.isError).not.toBe(true)
+  expect(mcp.structuredContent?.result.methods).toHaveLength(5)
+  const pending = await agent.mcp('begin_model_connection_handoff', {
+    framework: target.framework,
+    method: 'new_api_key'
+  })
+  const pendingId = (pending.structuredContent?.result as { handoffId: string }).handoffId
+  const cancelled = await agent.mcp('cancel_model_connection_handoff', {
+    handoffId: pendingId
+  })
+  expect(cancelled.structuredContent).toMatchObject({ result: { status: 'cancelled' } })
+  expect(JSON.stringify(cancelled)).not.toContain('provider-secret')
+})
+
+it('routes both Notebook Run lookup forms through the CLI', async () => {
+  const durable = { requestId: 'notebook-request', status: 'running' }
+  const historical = { runId: 'notebook-run', status: 'completed', script: '1 + 1' }
+  const agent = await resourceAgents((request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    if (url.pathname === '/api/v1/notebook-runs/notebook-request') {
+      response.end(JSON.stringify({ data: durable }))
+      return
+    }
+    if (url.pathname === '/api/v1/sessions/session-1/notebook-runs/notebook-run') {
+      response.end(JSON.stringify({ data: historical }))
+      return
+    }
+    response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+  })
+  const scope = { projectId: 'project-1', sessionId: 'session-1', branchId: 'branch-1' }
+
+  for (const [args, expected] of [
+    [{ ...scope, requestId: 'notebook-request' }, durable],
+    [{ ...scope, runId: 'notebook-run' }, historical]
+  ] as const) {
+    expect(await agent.cli('get_notebook_run', args)).toEqual({ result: expected })
+  }
+
+  for (const args of [scope, { ...scope, requestId: 'notebook-request', runId: 'notebook-run' }]) {
+    expect((await agent.cliError('get_notebook_run', args)).error).toMatchObject({
+      code: 'invalid_request'
+    })
+  }
+})
+
+it('routes Compute Host setup capabilities through CLI and MCP', async () => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = []
+  const host = { providerId: 'ssh:cluster', displayName: 'Cluster', sshAlias: 'cluster' }
+  const agent = await resourceAgents(
+    async (request, response) => {
+      const url = new URL(request.url!, 'http://localhost')
+      let body: unknown
+      if (request.method === 'PUT') {
+        let text = ''
+        for await (const chunk of request) text += chunk
+        body = JSON.parse(text)
+      }
+      calls.push({
+        method: request.method!,
+        path: url.pathname,
+        ...(body !== undefined ? { body } : {})
+      })
+      if (request.method === 'GET' && url.pathname === '/api/v1/compute/hosts') {
+        response.end(JSON.stringify({ data: { hosts: [host] } }))
+        return
+      }
+      if (request.method === 'PUT' && url.pathname === '/api/v1/compute/hosts') {
+        response.end(JSON.stringify({ data: { ...host, ...body } }))
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname === '/api/v1/compute/hosts/ssh%3Acluster/test'
+      ) {
+        response.end(JSON.stringify({ data: { providerId: host.providerId, probe: { ok: true } } }))
+        return
+      }
+      if (request.method === 'DELETE' && url.pathname === '/api/v1/compute/hosts/ssh%3Acluster') {
+        response.end(
+          JSON.stringify({
+            data: { providerId: host.providerId, removed: true, blockedByJobs: false }
+          })
+        )
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    },
+    ['compute-hosts']
+  )
+  const save = { sshAlias: 'cluster', displayName: 'Cluster', identityFile: '/tmp/id_ed25519' }
+  for (const [name, args] of [
+    ['list_compute_hosts', {}],
+    ['save_compute_host', save],
+    ['test_compute_host', { providerId: host.providerId }],
+    ['remove_compute_host', { providerId: host.providerId }]
+  ] as const) {
+    const cliResult = await agent.cli(name, args)
+    const mcp = await agent.mcp(name, args)
+    expect(mcp.isError).not.toBe(true)
+    expect(mcp.structuredContent).toEqual(cliResult)
+  }
+  expect(calls).toEqual(
+    expect.arrayContaining([
+      { method: 'GET', path: '/api/v1/compute/hosts' },
+      { method: 'PUT', path: '/api/v1/compute/hosts', body: save },
+      { method: 'POST', path: '/api/v1/compute/hosts/ssh%3Acluster/test' },
+      { method: 'DELETE', path: '/api/v1/compute/hosts/ssh%3Acluster' }
+    ])
+  )
+})
+
 it('reports grouped package drift through the CLI discovery surface', async () => {
   const agent = await resourceAgents(() => undefined)
   const entry = await registerMcpGroup({
@@ -1978,6 +2152,7 @@ server.listen(port, '127.0.0.1', () => {
   })
   const entry = join(install, 'cli.mjs')
   const client = await connectMcp(profile, env, entry)
+  const starting = client.callTool({ name: 'start_service', arguments: {} })
   await expect.poll(() => readFile(join(profile, 'fixture.pid'), 'utf8')).toMatch(/^\d+$/)
 
   const doctor = client.callTool({ name: 'doctor' })
@@ -1996,6 +2171,9 @@ server.listen(port, '127.0.0.1', () => {
   observation.abort()
   await cancelled
   await writeFile(join(profile, 'publish-fixture'), '')
+  expect(await starting).toMatchObject({
+    structuredContent: { result: { status: 'running', profile } }
+  })
   for (const result of await Promise.all([doctor, setup])) {
     expect(result.structuredContent).toMatchObject({
       result: { profile, readiness: { service: 'ready' } }
@@ -2012,7 +2190,8 @@ server.listen(port, '127.0.0.1', () => {
     (await doctor).structuredContent
   )
   expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(original)
-  expect((await readdir(profile)).filter((file) => file.startsWith('cli-daemon-'))).toHaveLength(1)
+  // Each MCP process owns its launch log; the second connection reuses the same backend state.
+  expect((await readdir(profile)).filter((file) => file.startsWith('cli-daemon-'))).toHaveLength(2)
 }, 15_000)
 
 it('uses the authenticated service for doctor and maps invalid or unsupported calls without exposing secrets', async () => {
@@ -2886,7 +3065,8 @@ it('serves a real stdio run/poll/artifact workflow through authenticated HTTP an
     stderr += data.toString()
   })
   await client.connect(transport)
-  // Initialization starts the service before any tool call; discovery stays usable meanwhile.
+  // MCP registration stays usable while the explicitly requested startup is pending.
+  const starting = client.callTool({ name: 'start_service', arguments: {} })
   await startupRequested.promise
   expect((await client.listTools()).tools).toEqual(
     expect.arrayContaining(
@@ -2896,6 +3076,7 @@ it('serves a real stdio run/poll/artifact workflow through authenticated HTTP an
   const ownerPath = join(profile, 'runtime-owner.json')
   await writeFile(ownerPath, '{}')
   allowStartup.resolve()
+  expect((await starting).isError).toBe(true)
   const blocked = await client.callTool({
     name: 'start_run',
     arguments: { requestId: receipt.requestId, projectId: 'p1', prompt: 'Research' }
@@ -3310,6 +3491,14 @@ it.each(['EOF', 'SIGTERM', 'SIGINT'] as const)(
     await once(child.stdout, 'data')
     expect(JSON.parse(output).result.serverInfo.name).toBe('open-science')
     child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'start_service', arguments: {} }
+      }) + '\n'
+    )
     await probing.promise
     // The owner probe normally waits five seconds. Closing the adapter must interrupt it.
     const exited = once(child, 'exit', { signal: AbortSignal.timeout(3000) })

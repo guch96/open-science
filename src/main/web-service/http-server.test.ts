@@ -5686,6 +5686,99 @@ describe('Agent runtime Task HTTP routes', () => {
   })
 })
 
+describe('Compute Host Task HTTP routes', () => {
+  it('serves the four local Compute Host operations and rejects remote callers', async () => {
+    const host = {
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      sshAlias: 'cluster',
+      shape: 'direct_ssh',
+      executionMode: 'direct_ssh',
+      authentication: {
+        mode: 'ssh_config',
+        credentialStatus: 'configured',
+        revision: 1
+      }
+    } as never
+    const list = vi.fn(async () => [host])
+    const save = vi.fn(async () => host)
+    const probe = vi.fn(async () => ({
+      ok: true,
+      probedAt: '2026-11-26T00:00:00.000Z',
+      exitCode: 0,
+      errorTail: null
+    }))
+    const deletionStatus = vi.fn(async () => ({ blockedByJobs: false, blockingJobs: [] }))
+    const remove = vi.fn(async () => undefined)
+    const tasks = new HeadlessTaskApi({
+      commands: { commandNames: () => [], invoke: vi.fn() },
+      agent: {} as never,
+      compute: { list, save, probe, deletionStatus, delete: remove }
+    })
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: vi.fn() },
+      externalAccess: {
+        authorizeHttp: async () => accessOnlyExternalAccess(),
+        authorizeWebSocket: async () => undefined
+      },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/fake/root',
+        platform: 'test',
+        versions: { electron: '1', chrome: '1', node: '1' }
+      }
+    })
+    servers.push(server)
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const local = new OpenScienceClient({ baseUrl, token: 'test-token' })
+    const remote = new OpenScienceClient({ baseUrl, token: 'remote-token' })
+
+    expect((await local.health()).taskCapabilities).toContain('compute-hosts')
+    await expect(local.listComputeHosts()).resolves.toEqual({ hosts: [host] })
+    await expect(
+      local.saveComputeHost({
+        sshAlias: 'cluster',
+        displayName: 'Cluster',
+        user: 'researcher',
+        port: 2222,
+        identityFile: '/Users/researcher/.ssh/id_ed25519',
+        executionMode: 'direct_ssh'
+      })
+    ).resolves.toEqual(host)
+    await expect(local.testComputeHost('ssh:cluster/1')).resolves.toMatchObject({
+      providerId: 'ssh:cluster/1',
+      probe: { ok: true }
+    })
+    await expect(local.removeComputeHost('ssh:cluster/1')).resolves.toEqual({
+      providerId: 'ssh:cluster/1',
+      removed: true,
+      blockedByJobs: false
+    })
+    await expect(remote.listComputeHosts()).rejects.toMatchObject({ status: 403 })
+    expect((await remote.health()).taskCapabilities).not.toContain('compute-hosts')
+
+    expect(save).toHaveBeenCalledWith({
+      sshAlias: 'cluster',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'direct_ssh'
+    })
+    expect(probe).toHaveBeenCalledWith('ssh:cluster/1')
+    expect(remove).toHaveBeenCalledWith('ssh:cluster/1', {
+      allowPasswordCredentialDeletion: false
+    })
+    await tasks.dispose()
+  })
+})
+
 it.each(['legacy', 'replay'])(
   'delivers a bounded ACP burst over a healthy %s Web event socket',
   async (mode) => {

@@ -200,7 +200,12 @@ export const runResearchMcpServer = async ({
       const listener = addAbortListener(signal, () => cancelled.reject(signal.reason))
       let runningRoot
       try {
-        runningRoot = await Promise.race([attempt, cancelled.promise])
+        const started = await Promise.race([attempt, cancelled.promise])
+        runningRoot = typeof started === 'string' ? started : started?.configRoot
+        if (typeof runningRoot !== 'string' || !runningRoot)
+          throw new OpenScienceApiError('Could not confirm startup.', {
+            code: 'startup_unconfirmed'
+          })
       } catch {
         signal.throwIfAborted()
         // A later call may retry startup. No business operation has been submitted yet.

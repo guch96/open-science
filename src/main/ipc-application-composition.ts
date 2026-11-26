@@ -34,6 +34,7 @@ import { composeBackendLifecycle } from './composition/backend-lifecycle'
 import { composeBackgroundResults } from './composition/background-results'
 import { composeCommandDependencies } from './composition/command-dependencies'
 import { composeComputeAdmission, composeComputeServices } from './composition/compute'
+import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
 import { composeDelegation } from './composition/delegation'
@@ -192,6 +193,7 @@ export type ApplicationRuntimeInterfaces = {
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
   taskControls: TaskControlPorts
   computePreferences: Pick<SessionEnabledComputeHostsOwner, 'withReservation' | 'set'>
+  computeHosts?: Pick<ComputeHandlers, 'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'>
   sessionDeletionCapability: Pick<SessionDeletion, 'setSessionDeletionHandlers'>
   archiveCapability: Pick<ArchiveCoordinator, 'isSessionAvailableById' | 'setMarkReadSessions'>
   detectActiveSessions: () => ReturnType<typeof detectActiveSessions>
@@ -1098,6 +1100,7 @@ export const createApplicationModules = async (
       }
     },
     computePreferences: computeAdmission.sessionEnabledComputeHostsOwner,
+    computeHosts: computeServices.computeIpcModule.handlers,
     sessionDeletionCapability: sessionAuthority.sessionPersistenceCoordinator,
     archiveCapability: projectLifecycle.archiveCoordinator,
     detectActiveSessions: () =>

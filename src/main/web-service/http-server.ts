@@ -265,6 +265,10 @@ type WebServerOptions = {
         | 'getNotebookRun'
         | 'installCli'
         | 'listRuntimes'
+        | 'listComputeHosts'
+        | 'saveComputeHost'
+        | 'testComputeHost'
+        | 'removeComputeHost'
       >
     >
   waitUntilTasksReady?: () => Promise<void>
@@ -1186,6 +1190,50 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      const computeHostMatch = url.pathname.match(
+        /^\/api\/v1\/compute\/hosts(?:\/([^/]+)\/test|\/([^/]+))?$/
+      )
+      if (computeHostMatch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Compute Host management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const testProviderId = computeHostMatch[1]
+          ? decodeURIComponent(computeHostMatch[1])
+          : undefined
+        const providerId = computeHostMatch[2] ? decodeURIComponent(computeHostMatch[2]) : undefined
+        if (testProviderId && request.method === 'POST' && tasks.testComputeHost) {
+          reply(200, { data: await tasks.testComputeHost({ providerId: testProviderId }) })
+          return true
+        }
+        if (providerId && request.method === 'DELETE' && tasks.removeComputeHost) {
+          reply(200, { data: await tasks.removeComputeHost({ providerId }) })
+          return true
+        }
+        if (!testProviderId && !providerId && request.method === 'GET' && tasks.listComputeHosts) {
+          const cursor = url.searchParams.get('cursor') ?? undefined
+          const rawLimit = url.searchParams.get('limit')
+          const limit = rawLimit === null ? undefined : Number(rawLimit)
+          reply(200, { data: await tasks.listComputeHosts({ cursor, limit }) })
+          return true
+        }
+        if (!testProviderId && !providerId && request.method === 'PUT' && tasks.saveComputeHost) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, { data: await tasks.saveComputeHost(body) })
+          return true
+        }
+      }
       if (url.pathname === '/api/v1/doctor' && request.method === 'GET' && tasks.doctor) {
         assertExternalAuthorizationCurrent(externalAuthorization)
         const data = await tasks.doctor()
@@ -2433,6 +2481,13 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     ? ['notebook-setup-operations']
                     : []),
                   ...(options.tasks.listRuntimes ? ['list-runtimes'] : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listComputeHosts &&
+                  options.tasks.saveComputeHost &&
+                  options.tasks.testComputeHost &&
+                  options.tasks.removeComputeHost
+                    ? ['compute-hosts']
+                    : []),
                   ...(!externalAuthorization && options.tasks.supportsSubmissions?.()
                     ? ['durable-submissions', 'run-otel-traces']
                     : [])

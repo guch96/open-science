@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { agentInputSchema, listMcpCapabilities } from './agent-adapter.mjs'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
 import { createResearchMcpServer } from './mcp.mjs'
 import { OpenScienceApiError, OpenScienceClient } from './index.mjs'
@@ -13,11 +14,14 @@ afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((close) => close()))
 })
 
-async function harness(connect: ReturnType<typeof vi.fn>): Promise<{
+async function harness(
+  connect: ReturnType<typeof vi.fn>,
+  configRoot = '/test-profile'
+): Promise<{
   server: ReturnType<typeof createResearchMcpServer>
   client: Client
 }> {
-  const server = createResearchMcpServer({ configRoot: '/test-profile', version: '1.0.3', connect })
+  const server = createResearchMcpServer({ configRoot, version: '1.0.3', connect })
   const client = new Client({ name: 'test-agent', version: '1.0.0' })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   await server.connect(serverTransport)
@@ -66,6 +70,297 @@ it('exposes service lifecycle tools only through Core', async () => {
   )
 })
 
+it('lists five non-secret model connection methods and tracks handoff status', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-model-handoff-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const providerOptions = {
+    framework: 'open-science-agent',
+    selectedFramework: 'open-science-agent',
+    active: { providerId: 'provider-1', model: 'model-1' },
+    providers: [
+      {
+        id: 'provider-1',
+        name: 'Fixture provider',
+        type: 'official',
+        authentication: 'api',
+        models: [
+          {
+            id: 'model-1',
+            compatible: true,
+            apiEndpoints: ['responses'],
+            credentialRequired: true
+          }
+        ],
+        lastValidated: { model: 'model-1', protocol: 'responses' }
+      }
+    ],
+    official: [],
+    customProtocols: ['responses'],
+    credentialRefs: [{ id: 'named-credential', displayName: 'Named credential' }]
+  }
+  const sdk = {
+    configRoot: profile,
+    health: vi.fn(async () => ({ taskCapabilities: ['provider-setup'] })),
+    bootstrap: vi.fn(async () => ({ ok: true, providerOptions }))
+  }
+  const { client } = await harness(
+    vi.fn(async () => sdk),
+    profile
+  )
+
+  const options = await client.callTool({
+    name: 'list_model_connection_options',
+    arguments: { framework: 'open-science-agent' }
+  })
+  expect(options.isError).not.toBe(true)
+  expect(options.structuredContent?.result).toMatchObject({
+    profile,
+    framework: 'open-science-agent',
+    methods: expect.arrayContaining([
+      expect.objectContaining({ method: 'reuse_agent_subscription' }),
+      expect.objectContaining({
+        method: 'reuse_agent_api_configuration',
+        status: 'user_action_required',
+        reason: 'credential_reference_required'
+      }),
+      expect.objectContaining({ method: 'new_api_key' }),
+      expect.objectContaining({ method: 'open_science_subscription' }),
+      expect.objectContaining({ method: 'existing_or_manual_configuration' })
+    ])
+  })
+  expect(JSON.stringify(options)).not.toContain('synthetic-secret')
+
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'existing_or_manual_configuration',
+      providerId: 'provider-1',
+      model: 'model-1'
+    }
+  })
+  expect(started.isError).not.toBe(true)
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  expect(started.structuredContent).toMatchObject({
+    result: { handoffId, status: 'requested', framework: 'open-science-agent' }
+  })
+
+  const completed = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(completed.structuredContent).toMatchObject({
+    result: { handoffId, status: 'completed', providerId: 'provider-1', model: 'model-1' }
+  })
+
+  const pending = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { framework: 'open-science-agent', method: 'new_api_key' }
+  })
+  const pendingId = (pending.structuredContent?.result as { handoffId: string }).handoffId
+  const pendingStatus = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId: pendingId }
+  })
+  expect(pendingStatus.structuredContent).toMatchObject({
+    result: { handoffId: pendingId, status: 'user_action_required' }
+  })
+  const cancelled = await client.callTool({
+    name: 'cancel_model_connection_handoff',
+    arguments: { handoffId: pendingId }
+  })
+  expect(cancelled.structuredContent).toMatchObject({
+    result: { handoffId: pendingId, status: 'cancelled' }
+  })
+  expect(JSON.stringify(cancelled)).not.toContain('token')
+
+  const missingReference = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'reuse_agent_api_configuration',
+      providerId: 'provider-1',
+      model: 'model-1'
+    }
+  })
+  expect(missingReference.structuredContent).toMatchObject({
+    error: { code: 'invalid_request' }
+  })
+
+  const subscriptionMismatch = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'reuse_agent_subscription',
+      providerId: 'provider-1',
+      model: 'model-1'
+    }
+  })
+  expect(subscriptionMismatch.structuredContent).toMatchObject({
+    error: { code: 'invalid_request' }
+  })
+
+  const apiHandoff = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'reuse_agent_api_configuration',
+      providerId: 'provider-1',
+      model: 'model-1',
+      credentialRef: 'named-credential'
+    }
+  })
+  const apiHandoffId = (apiHandoff.structuredContent?.result as { handoffId: string }).handoffId
+  providerOptions.providers[0].authentication = 'user-sign-in'
+  const authenticationMismatch = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId: apiHandoffId }
+  })
+  expect(authenticationMismatch.structuredContent).toMatchObject({
+    result: {
+      handoffId: apiHandoffId,
+      status: 'failed',
+      failureCode: 'target_authentication_mismatch'
+    }
+  })
+
+  const newApiKey = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { framework: 'open-science-agent', method: 'new_api_key' }
+  })
+  const newApiKeyHandoffId = (newApiKey.structuredContent?.result as { handoffId: string })
+    .handoffId
+  const credentialBypass = await client.callTool({
+    name: 'save_api_provider',
+    arguments: {
+      providerType: 'official',
+      framework: 'open-science-agent',
+      model: 'model-1',
+      vendorId: 'openai',
+      credentialRef: 'named-credential',
+      handoffId: newApiKeyHandoffId
+    }
+  })
+  expect(credentialBypass.structuredContent).toMatchObject({
+    error: { code: 'invalid_request' }
+  })
+})
+
+it('keeps model handoffs pending until validation and records target failures', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-model-handoff-state-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const providerOptions = {
+    framework: 'open-science-agent',
+    selectedFramework: 'open-science-agent',
+    active: { providerId: 'provider-1', model: 'other-model' },
+    providers: [
+      {
+        id: 'provider-1',
+        name: 'Fixture provider',
+        type: 'official',
+        authentication: 'api',
+        models: [
+          { id: 'model-1', compatible: true, apiEndpoints: ['responses'], credentialRequired: true }
+        ],
+        lastValidated: { model: 'other-model', protocol: 'responses' }
+      }
+    ],
+    official: [],
+    customProtocols: ['responses'],
+    credentialRefs: []
+  }
+  const sdk = {
+    configRoot: profile,
+    health: vi.fn(async () => ({ taskCapabilities: ['provider-setup'] })),
+    bootstrap: vi.fn(async () => ({ ok: true, providerOptions }))
+  }
+  const { client } = await harness(
+    vi.fn(async () => sdk),
+    profile
+  )
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'existing_or_manual_configuration',
+      providerId: 'provider-1',
+      model: 'model-1'
+    }
+  })
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  const pending = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(pending.structuredContent).toMatchObject({
+    result: {
+      handoffId,
+      status: 'user_action_required',
+      observed: { active: false, validated: false }
+    }
+  })
+
+  providerOptions.active = { providerId: 'provider-1', model: 'model-1' }
+  providerOptions.providers[0].lastValidated = { model: 'model-1', protocol: 'responses' }
+  const completed = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(completed.structuredContent).toMatchObject({
+    result: { handoffId, status: 'completed', providerId: 'provider-1', model: 'model-1' }
+  })
+
+  const failedStart = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'open-science-agent',
+      method: 'existing_or_manual_configuration',
+      providerId: 'provider-1',
+      model: 'model-1'
+    }
+  })
+  const failedId = (failedStart.structuredContent?.result as { handoffId: string }).handoffId
+  providerOptions.providers = []
+  const failed = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId: failedId }
+  })
+  expect(failed.structuredContent).toMatchObject({
+    result: { handoffId: failedId, status: 'failed', failureCode: 'target_provider_missing' }
+  })
+})
+
+it('exposes Compute Host management only through Core setup', async () => {
+  const { client: core } = await groupedHarness(vi.fn(), 'core')
+  const { client: research } = await groupedHarness(vi.fn(), 'research')
+  const { client: literature } = await groupedHarness(vi.fn(), 'literature')
+  const computeTools = [
+    'list_compute_hosts',
+    'save_compute_host',
+    'test_compute_host',
+    'remove_compute_host'
+  ]
+  expect((await core.listTools()).tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(computeTools)
+  )
+  for (const client of [research, literature]) {
+    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toEqual(
+      expect.arrayContaining(computeTools)
+    )
+  }
+  const save = listMcpCapabilities('core').find(({ name }) => name === 'save_compute_host')
+  expect(save?.serviceCapability).toBe('compute-hosts')
+  const schema = agentInputSchema(save!)
+  expect(schema).toMatchObject({ type: 'object', additionalProperties: false })
+  expect(schema.anyOf).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ required: ['sshAlias'], additionalProperties: false }),
+      expect.objectContaining({ required: ['providerId'], additionalProperties: false })
+    ])
+  )
+  expect(JSON.stringify(schema)).not.toMatch(/password|privateKey|credential|secret/i)
+})
+
 it('checks a stopped Profile without connecting to the service', async () => {
   const { client } = await groupedHarness(vi.fn(), 'core', { configRoot: '/stopped-profile' })
   const result = await client.callTool({ name: 'get_service_status', arguments: {} })
@@ -103,6 +398,63 @@ it('exposes bounded Notebook history only through Research', async () => {
   expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toContain(
     'list_notebook_runs'
   )
+})
+
+it('registers one strict dual-form Notebook Run lookup capability', () => {
+  const entries = listMcpCapabilities('research').filter(({ name }) => name === 'get_notebook_run')
+  expect(entries).toHaveLength(1)
+
+  const schema = agentInputSchema(entries[0])
+  expect(schema).toMatchObject({ type: 'object', additionalProperties: false })
+  expect(schema.anyOf).toHaveLength(2)
+  expect(schema.anyOf).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        required: expect.arrayContaining(['projectId', 'sessionId', 'branchId', 'requestId']),
+        additionalProperties: false
+      }),
+      expect.objectContaining({
+        required: expect.arrayContaining(['projectId', 'sessionId', 'branchId', 'runId']),
+        additionalProperties: false
+      })
+    ])
+  )
+})
+
+it('routes the two Notebook Run lookup forms to their existing client methods', async () => {
+  const getNotebookRun = vi.fn(async (requestId, scope) => ({ requestId, scope }))
+  const getNotebookRunDetail = vi.fn(async (request) => ({ runId: request.runId, request }))
+  const { client } = await harness(vi.fn(async () => ({ getNotebookRun, getNotebookRunDetail })))
+  const scope = { projectId: 'p1', sessionId: 's1', branchId: 'b1' }
+
+  const durable = await client.callTool({
+    name: 'get_notebook_run',
+    arguments: { ...scope, requestId: 'request-1' }
+  })
+  expect(durable.isError).not.toBe(true)
+  expect(durable.structuredContent).toEqual({
+    result: { requestId: 'request-1', scope }
+  })
+  expect(getNotebookRun).toHaveBeenCalledWith('request-1', scope, expect.any(Object))
+
+  const historical = await client.callTool({
+    name: 'get_notebook_run',
+    arguments: { ...scope, runId: 'run-1' }
+  })
+  expect(historical.isError).not.toBe(true)
+  expect(historical.structuredContent).toEqual({
+    result: { runId: 'run-1', request: { ...scope, runId: 'run-1' } }
+  })
+  expect(getNotebookRunDetail).toHaveBeenCalledWith(
+    { ...scope, runId: 'run-1' },
+    expect.any(Object)
+  )
+
+  for (const arguments_ of [scope, { ...scope, requestId: 'request-1', runId: 'run-1' }]) {
+    const invalid = await client.callTool({ name: 'get_notebook_run', arguments: arguments_ })
+    expect(invalid.isError).toBe(true)
+    expect(invalid.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  }
 })
 
 it('exposes Notebook resource release only through Research', async () => {

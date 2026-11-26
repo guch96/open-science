@@ -8,6 +8,8 @@
     "packages/open-science/agent-artifacts.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-delivery-directory.mjs",
+    "packages/open-science/agent-model-handoff.mjs",
+    "packages/open-science/agent-model-handoff.test.ts",
     "packages/open-science/agent-mcp-groups.mjs",
     "packages/open-science/agent-mcp-readiness.mjs",
     "packages/open-science/agent-mcp-readiness.test.ts",
@@ -33,6 +35,7 @@
     "packages/open-science/launch-log.d.mts",
     "packages/open-science/runtime-control.mjs",
     "packages/open-science/runtime-control.d.mts",
+    "packages/open-science/service-control.mjs",
     "packages/open-science/appimage-launcher.mjs",
     "packages/open-science/appimage-launcher.test.ts",
     "packages/open-science/runtime-package.mjs",
@@ -51,7 +54,8 @@
     "packages/open-science/mcp.integration.test.ts",
     "packages/open-science/mcp-repair.mjs",
     "packages/open-science/mcp-repair.test.ts",
-    "packages/open-science/runtime-control.test.ts"
+    "packages/open-science/runtime-control.test.ts",
+    "packages/open-science/service-control.test.ts"
   ],
   "interfacePaths": [
     "packages/open-science/agent-adapter.mjs",
@@ -90,6 +94,7 @@
       "packages/open-science/locate-backend.test.ts",
       "packages/open-science/browser-import.test.ts",
       "packages/open-science/agent-mcp-readiness.test.ts",
+      "packages/open-science/agent-model-handoff.test.ts",
       "packages/open-science/mcp-archive-repair.test.ts",
       "packages/open-science/mcp-repair.test.ts",
       "packages/open-science/runtime-control.test.ts"

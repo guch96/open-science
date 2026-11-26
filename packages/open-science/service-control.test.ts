@@ -77,21 +77,57 @@ it('requires an explicit startup callback and preserves reuse information', asyn
   ).resolves.toMatchObject({ status: 'running', profile: '/profile', started: false })
 })
 
-it('requires an explicit stop mode and relays the observed instance', async () => {
+it('requires an explicit stop mode and relays the current instance', async () => {
+  const root = await profile({
+    pid: process.pid,
+    port: 43123,
+    generation: 'generation-1',
+    startedAt: '2026-01-01T00:00:00Z'
+  })
   const stop = vi.fn(async ({ mode, instance }: { mode: string; instance: unknown }) => ({
     status: 'stopped',
     mode,
     instance
   }))
   await expect(
-    stopService({ mode: 'force', instance: { pid: 12, port: 43123 }, stop })
-  ).resolves.toEqual({ status: 'stopped', mode: 'force', instance: { pid: 12, port: 43123 } })
+    stopService({
+      configRoot: root,
+      mode: 'force',
+      instance: { pid: process.pid, port: 43123, generation: 'generation-1' },
+      stop
+    })
+  ).resolves.toEqual({
+    status: 'stopped',
+    mode: 'force',
+    instance: { pid: process.pid, port: 43123, generation: 'generation-1' }
+  })
   expect(stop).toHaveBeenCalledWith({
     mode: 'force',
-    instance: { pid: 12, port: 43123 },
+    instance: { pid: process.pid, port: 43123, generation: 'generation-1' },
     signal: undefined
+  })
+  await expect(
+    stopService({
+      configRoot: root,
+      mode: 'normal',
+      instance: { pid: process.pid, port: 43124 },
+      stop
+    })
+  ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  await expect(stopService({ configRoot: root, mode: 'normal', stop })).rejects.toMatchObject({
+    code: 'invalid_request'
   })
   await expect(stopService({ mode: 'unknown', stop })).rejects.toMatchObject({
     code: 'invalid_request'
   })
+})
+
+it('reports already-stopped when the state record has no live process', async () => {
+  const root = await profile({ pid: 999_999, port: 43123, startedAt: '2026-01-01T00:00:00Z' })
+  const stop = vi.fn()
+
+  await expect(
+    stopService({ configRoot: root, mode: 'normal', instance: { pid: 999_999, port: 43123 }, stop })
+  ).resolves.toEqual({ status: 'already-stopped', mode: 'normal', instance: null })
+  expect(stop).not.toHaveBeenCalled()
 })

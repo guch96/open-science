@@ -23,7 +23,9 @@
     "src/main/web-service/task-notebook-readiness.test.ts",
     "src/main/web-service/task-notebook-readiness.ts",
     "src/main/web-service/external-access-contract.ts",
-    "src/main/web-service/session-payload.integration.test.ts"
+    "src/main/web-service/session-payload.integration.test.ts",
+    "src/main/web-service/agent-session-history.integration.test.ts",
+    "src/main/web-service/task-api.notebook.test.ts"
   ],
   "interfacePaths": [
     "src/main/web-service/application-event-projections.ts",
@@ -48,7 +50,9 @@
       "src/main/web-service/state-file.test.ts",
       "src/main/web-service/task-api.test.ts",
       "src/main/web-service/task-notebook-readiness.test.ts",
-      "src/main/web-service/session-payload.integration.test.ts"
+      "src/main/web-service/session-payload.integration.test.ts",
+      "src/main/web-service/agent-session-history.integration.test.ts",
+      "src/main/web-service/task-api.notebook.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

@@ -12,7 +12,8 @@ import type {
   AgentJobStatus,
   AgentJobCancellation,
   JobError,
-  SshOverrides
+  SshOverrides,
+  ProbeResult
 } from '@aipoch/compute'
 
 /** Host-owned evidence and automatic-analysis extensions of the execution snapshot. */
@@ -118,6 +119,53 @@ export type CreateComputeHostRequest = {
   sshOverrides?: SshOverrides
   executionMode?: ComputeExecutionMode
 }
+
+// Agent-facing host profile mutation. Credentials and private key contents are deliberately absent;
+// password authentication and credential binding remain local-only settings operations.
+export type SaveComputeHostRequest = Readonly<{
+  providerId?: string
+  sshAlias?: string
+  displayName?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  executionMode?: Extract<ComputeExecutionMode, 'direct_ssh' | 'slurm'>
+}>
+
+// Safe projection used by the external Agent API. It excludes notes, scratch paths and concurrency
+// settings while retaining non-secret SSH overrides, authentication status and the latest probe.
+export type ComputeHostAgentView = Readonly<{
+  providerId: string
+  displayName: string
+  sshAlias: string
+  shape: ComputeHost['shape']
+  executionMode: Extract<ComputeExecutionMode, 'direct_ssh' | 'slurm'>
+  sshOverrides?: SshOverrides
+  authentication?: ComputeHost['authentication']
+  probeResult?: ProbeResult
+}>
+
+export type ListComputeHostsRequest = Readonly<{
+  cursor?: string
+  limit?: number
+}>
+
+export type ComputeHostPage = Readonly<{
+  hosts: readonly ComputeHostAgentView[]
+  nextCursor?: string
+}>
+
+export type ComputeHostTestResult = Readonly<{
+  providerId: string
+  probe: ProbeResult
+}>
+
+export type ComputeHostRemovalResult = Readonly<{
+  providerId: string
+  removed: boolean
+  blockedByJobs: boolean
+  blockingJobs?: ComputeHostDeletionBlocker[]
+}>
 
 export type SetComputeHostExecutionModeRequest = Readonly<{
   providerId: string
