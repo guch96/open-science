@@ -1408,6 +1408,8 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 
 | Tool                                    | Purpose                                                   |
 | --------------------------------------- | --------------------------------------------------------- |
+| `get_service_status`                    | Read the selected Profile service without waking it       |
+| `start_service`                         | Explicitly start or reuse the selected Profile service    |
 | `doctor`                                | Check Agent and Python/R Notebook readiness               |
 | `list_runtimes`                         | List available and detected Agent runtimes                |
 | `select_runtime`, `prepare_runtime`     | Select or prepare an explicitly chosen runtime            |

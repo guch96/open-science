@@ -1,0 +1,78 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { getServiceStatus, startService } from './service-control.mjs'
+
+const cleanup: string[] = []
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+})
+
+const profile = async (state: Record<string, unknown>) => {
+  const root = await mkdtemp(join(tmpdir(), 'open-science-service-control-'))
+  cleanup.push(root)
+  await writeFile(join(root, 'web-service.json'), JSON.stringify(state))
+  await writeFile(join(root, 'web-token'), 'test-token\n')
+  return root
+}
+
+it('reports a stopped Profile without probing or starting a backend', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'open-science-service-stopped-'))
+  cleanup.push(root)
+  const fetch = vi.fn()
+
+  await expect(getServiceStatus({ configRoot: root, fetch })).resolves.toMatchObject({
+    status: 'stopped',
+    profile: root,
+    instance: null
+  })
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('distinguishes an alive but unreachable service from a stopped process', async () => {
+  const root = await profile({ pid: process.pid, port: 43123, startedAt: '2026-01-01T00:00:00Z' })
+  const fetch = vi.fn().mockRejectedValue(new Error('connection refused'))
+
+  await expect(getServiceStatus({ configRoot: root, fetch })).resolves.toMatchObject({
+    status: 'unconfirmed',
+    profile: root,
+    instance: { pid: process.pid, port: 43123 },
+    reason: 'process_unreachable'
+  })
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
+it('reports a running authenticated instance without changing service state', async () => {
+  const root = await profile({
+    pid: process.pid,
+    port: 43123,
+    generation: 'generation-1',
+    startedAt: '2026-01-01T00:00:00Z'
+  })
+  const fetch = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ configRoot: root, version: '1.3.6' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  )
+
+  await expect(getServiceStatus({ configRoot: root, fetch })).resolves.toMatchObject({
+    status: 'running',
+    profile: root,
+    instance: { pid: process.pid, port: 43123, generation: 'generation-1' },
+    version: '1.3.6'
+  })
+})
+
+it('requires an explicit startup callback and preserves reuse information', async () => {
+  await expect(startService({ configRoot: '/profile' })).rejects.toMatchObject({
+    code: 'unsupported_capability'
+  })
+  await expect(
+    startService({
+      configRoot: '/profile',
+      start: async () => ({ configRoot: '/profile', started: false })
+    })
+  ).resolves.toMatchObject({ status: 'running', profile: '/profile', started: false })
+})
