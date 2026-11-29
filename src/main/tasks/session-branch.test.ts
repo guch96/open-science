@@ -68,7 +68,7 @@ const requestFor = (
   frameId: session.conversationGraph!.rootFrameId,
   branchId,
   previousBranchId: session.conversationGraph!.branches[0].id,
-  expectedRevision: session.revision,
+  expectedRevision: session.revision ?? 0,
   ...overrides
 })
 
@@ -105,7 +105,20 @@ it('switches an idle writable Session and projects the selected branch', async (
 })
 
 it.each([
-  ['read-only', { packageOrigin: { packageId: 'package' } }, undefined, 'session_read_only'],
+  [
+    'read-only',
+    {
+      packageOrigin: {
+        importId: 'package',
+        sourceProjectId: 'source-project',
+        sourceSessionId: 'source-session',
+        importedAt: 0,
+        manifestChecksum: '0'.repeat(64)
+      }
+    },
+    undefined,
+    'session_read_only'
+  ],
   ['running', { status: 'running' }, undefined, 'session_busy'],
   ['busy', {}, true, 'session_busy'],
   ['stale revision', {}, undefined, 'session_revision_conflict'],

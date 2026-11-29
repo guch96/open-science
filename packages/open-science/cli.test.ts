@@ -353,6 +353,54 @@ describe('task CLI', () => {
     })
   })
 
+  it('parses Compute Host password handoff without accepting a password flag', () => {
+    expect(
+      parseCliArgs(['compute', 'host', 'set-password', '--handoff-id', 'handoff-1'])
+    ).toMatchObject({
+      command: 'compute',
+      subcommand: 'host',
+      positionals: ['set-password'],
+      options: { handoffId: 'handoff-1' }
+    })
+    expect(() =>
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        'handoff-1',
+        '--password',
+        'x'
+      ])
+    ).toThrow()
+  })
+
+  it('keeps the web service port separate from the SSH host port', () => {
+    expect(
+      parseCliArgs([
+        'compute',
+        'host',
+        'add',
+        '--address',
+        '122.51.204.160',
+        '--user',
+        'ubuntu',
+        '--host-port',
+        '22',
+        '--port',
+        '53333'
+      ])
+    ).toMatchObject({
+      options: { address: '122.51.204.160', user: 'ubuntu', hostPort: 22, port: 53333 }
+    })
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '0'])).toThrow(
+      'Invalid host port: 0'
+    )
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '22xyz'])).toThrow(
+      'Invalid port: 22xyz'
+    )
+  })
+
   it('prints runtime list in human-readable and JSON forms', async () => {
     const runtimes = [
       { framework: 'claude-code', status: 'ready', version: '2.1.0', source: 'managed' },
@@ -2309,7 +2357,7 @@ describe('task CLI', () => {
   })
 
   it('keeps capability management surfaces outside the CLI', async () => {
-    for (const command of ['permission', 'specialist', 'compute', 'notebook-env', 'reviewer']) {
+    for (const command of ['permission', 'specialist', 'notebook-env', 'reviewer']) {
       await expect(runCli([command])).rejects.toThrow(`Unknown command: ${command}`)
     }
   })

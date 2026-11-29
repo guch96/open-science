@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
 import type { ComputeHost } from '@aipoch/compute'
+import { readEffectiveConfig, resolveSshBinary } from '@aipoch/compute/node'
 import type { BootstrapRequest, BootstrapResult } from '../../shared/bootstrap'
 import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
@@ -82,6 +83,7 @@ import type {
   ComputeHostAgentView,
   ComputeHostRemovalResult,
   ComputeHostTestResult,
+  ComputeHostPasswordHandoffStatus,
   SaveComputeHostRequest
 } from '../../shared/compute'
 import type {
@@ -164,6 +166,12 @@ import type {
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
 import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
+import {
+  computePasswordHandoffId,
+  readComputePasswordHandoffStatus,
+  updateComputePasswordHandoffStatus,
+  writeComputePasswordHandoffStatus
+} from './compute-password-handoff'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
 const log = createLogger('web-service:task-api')
@@ -210,13 +218,21 @@ const computeHostSaveRequest = z
   .strictObject({
     providerId: z.string().trim().min(1).max(512).optional(),
     sshAlias: z.string().trim().min(1).max(256).optional(),
+    address: z.string().trim().min(1).max(256).optional(),
     displayName: z.string().trim().min(1).max(256).optional(),
+    username: z.string().trim().min(1).max(256).optional(),
     user: z.string().trim().min(1).max(256).optional(),
     port: z.number().int().min(1).max(65535).optional(),
     identityFile: z.string().trim().min(1).max(4096).optional(),
     executionMode: z.enum(['direct_ssh', 'slurm']).optional()
   })
-  .refine((value) => value.providerId !== undefined || value.sshAlias !== undefined)
+  .refine(
+    (value) =>
+      (value.providerId !== undefined ? 1 : 0) +
+        (value.sshAlias !== undefined ? 1 : 0) +
+        (value.address !== undefined ? 1 : 0) ===
+      1
+  )
 const computeHostIdRequest = z.strictObject({
   providerId: z.string().trim().min(1).max(512)
 })
@@ -224,17 +240,106 @@ const computeHostListRequest = z.strictObject({
   cursor: z.string().regex(/^\d+$/).optional(),
   limit: z.number().int().min(1).max(100).default(20)
 })
+const computeHostPasswordHandoffRequest = z.strictObject({
+  handoffId: z.string().uuid()
+})
+const computeHostPasswordBeginRequest = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('create'),
+    handoffId: z.string().uuid(),
+    sshAlias: z.string().trim().min(1).max(256),
+    displayName: z.string().trim().min(1).max(256).optional(),
+    executionMode: z.enum(['direct_ssh', 'slurm']).optional(),
+    username: z.string().trim().min(1).max(256),
+    port: z.number().int().min(1).max(65535),
+    operationId: z.string().trim().min(1).max(255)
+  }),
+  z.strictObject({
+    action: z.literal('reset'),
+    handoffId: z.string().uuid(),
+    providerId: z.string().trim().min(1).max(512),
+    operationId: z.string().trim().min(1).max(255),
+    expectedRevision: z.number().int().nonnegative()
+  }),
+  z.strictObject({
+    action: z.literal('change'),
+    handoffId: z.string().uuid(),
+    providerId: z.string().trim().min(1).max(512),
+    expectedRevision: z.number().int().nonnegative(),
+    operationId: z.string().trim().min(1).max(255),
+    authenticationMode: z.enum(['ssh_config', 'password']),
+    username: z.string().trim().min(1).max(256).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    identityFile: z.string().trim().min(1).max(4096).optional()
+  })
+])
+const computeHostPasswordSubmitRequest = z.strictObject({
+  handoffId: z.string().uuid(),
+  password: z.string().min(1).max(8192).optional()
+})
+type ComputeHostConnectionSummary = Pick<ComputeHostAgentView, 'address' | 'username' | 'port'>
 
-const projectComputeHost = (host: ComputeHost): ComputeHostAgentView => ({
+type EffectiveSshConfigReader = (
+  alias: string,
+  sshBinary: string
+) => Promise<Readonly<Record<string, string>>>
+
+const normalizedSshConfigValue = (value: string | undefined): string | undefined => {
+  const normalized = value?.trim()
+  return normalized && normalized.toLowerCase() !== 'none' ? normalized : undefined
+}
+
+const validSshPort = (value: string | number | undefined): number | undefined => {
+  const port = typeof value === 'number' ? value : Number(value)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
+export const resolveComputeHostConnectionSummary = async (
+  host: ComputeHost,
+  readConfig: EffectiveSshConfigReader = readEffectiveConfig,
+  sshBinary = resolveSshBinary()
+): Promise<ComputeHostConnectionSummary> => {
+  let effectiveConfig: Readonly<Record<string, string>> = {}
+  try {
+    effectiveConfig = (await readConfig(host.sshAlias, sshBinary)) ?? {}
+  } catch {
+    // A missing or invalid local ssh_config must not hide the persisted alias.
+  }
+
+  const address = normalizedSshConfigValue(effectiveConfig.hostname) ?? host.sshAlias
+  const username =
+    normalizedSshConfigValue(host.sshOverrides?.user) ??
+    normalizedSshConfigValue(effectiveConfig.user)
+  const port = validSshPort(host.sshOverrides?.port) ?? validSshPort(effectiveConfig.port) ?? 22
+
+  return {
+    address,
+    ...(username === undefined ? {} : { username }),
+    port
+  }
+}
+
+const projectComputeHost = (
+  host: ComputeHost,
+  connectionSummary?: ComputeHostConnectionSummary
+): ComputeHostAgentView => ({
   providerId: host.providerId,
   displayName: host.displayName,
   sshAlias: host.sshAlias,
+  ...(connectionSummary?.address === undefined ? {} : { address: connectionSummary.address }),
+  ...(connectionSummary?.username === undefined ? {} : { username: connectionSummary.username }),
+  ...(connectionSummary?.port === undefined ? {} : { port: connectionSummary.port }),
   shape: host.shape,
   executionMode: host.executionMode === 'slurm' ? 'slurm' : 'direct_ssh',
   ...(host.sshOverrides ? { sshOverrides: host.sshOverrides } : {}),
   ...(host.authentication ? { authentication: host.authentication } : {}),
   ...(host.probeResult ? { probeResult: host.probeResult } : {})
 })
+
+const projectComputeHostWithConnectionSummary = async (
+  host: ComputeHost
+): Promise<ComputeHostAgentView> =>
+  projectComputeHost(host, await resolveComputeHostConnectionSummary(host))
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('register'),
@@ -405,16 +510,27 @@ type TaskApiPorts = {
   compute?: Pick<
     import('../compute/handler-contract').ComputeHandlers,
     'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'
-  >
+  > &
+    Partial<
+      Pick<
+        import('../compute/handler-contract').ComputeHandlers,
+        'createPassword' | 'resetPassword' | 'changeAuthentication'
+      >
+    >
   notebook?: Pick<
     NotebookRuntimeService,
-    | 'inspectTaskExecution'
-    | 'readAgentRunIndex'
-    | 'readAgentRun'
-    | 'getProjectResources'
-    | 'releaseSessionResources'
-    | 'getResourceRelease'
-  >
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
+  > &
+    Partial<
+      Pick<
+        NotebookRuntimeService,
+        | 'getProjectResources'
+        | 'releaseSessionResources'
+        | 'getResourceRelease'
+        | 'executeBackground'
+        | 'getBackgroundRun'
+      >
+    >
   notebookEnvironment?: ManagedNotebookSetup
   notebookRuntimes?: TaskNotebookRuntimes
   controls?: TaskControlPorts
@@ -559,11 +675,13 @@ class HeadlessTaskApi {
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
   private readonly releaseContinuationTracker?: () => void
+  private readonly submissionRoot?: string
 
   constructor(
     private readonly ports: TaskApiPorts,
     dependencies: Partial<TaskApiDependencies> = {}
   ) {
+    this.submissionRoot = dependencies.submissionRoot
     const subscribeEvents = dependencies.subscribeEvents ?? (() => () => undefined)
     // Non-Agent compatibility channels remain temporary façade adapters. Agent execution crosses a
     // direct, narrow port so Task never impersonates an Electron caller for runtime operations.
@@ -879,7 +997,9 @@ class HeadlessTaskApi {
         'Specify a numeric cursor and a limit from 1 to 100.'
       )
     const offset = parsed.data.cursor === undefined ? 0 : Number(parsed.data.cursor)
-    const hosts = (await compute.list()).map(projectComputeHost)
+    const hosts = await Promise.all(
+      (await compute.list()).map(projectComputeHostWithConnectionSummary)
+    )
     const page = hosts.slice(offset, offset + parsed.data.limit)
     return {
       hosts: page,
@@ -898,8 +1018,21 @@ class HeadlessTaskApi {
         'invalid_request',
         'Specify an SSH alias for a new Compute Host or a providerId for an existing host.'
       )
-    const host = await compute.save(parsed.data as SaveComputeHostRequest)
-    return projectComputeHost(host)
+    const { address, username, ...parsedRequest } = parsed.data
+    const requestedAlias = parsedRequest.sshAlias ?? address
+    const existingProviderId =
+      parsedRequest.providerId ??
+      (requestedAlias === undefined
+        ? undefined
+        : (await compute.list()).find((host) => host.sshAlias === requestedAlias)?.providerId)
+    const host = await compute.save({
+      ...parsedRequest,
+      ...(existingProviderId === undefined ? {} : { providerId: existingProviderId }),
+      ...(address === undefined ? {} : { sshAlias: address }),
+      ...(username === undefined ? {} : { user: username }),
+      ...(address === undefined ? {} : { port: parsedRequest.port ?? 22 })
+    } as SaveComputeHostRequest)
+    return projectComputeHostWithConnectionSummary(host)
   }
 
   async testComputeHost(request: unknown): Promise<ComputeHostTestResult> {
@@ -931,8 +1064,136 @@ class HeadlessTaskApi {
         ...(status.blockingJobs ? { blockingJobs: status.blockingJobs } : {})
       }
     }
-    await compute.delete(parsed.data.providerId, { allowPasswordCredentialDeletion: false })
+    await compute.delete(parsed.data.providerId, { allowPasswordCredentialDeletion: true })
     return { providerId: parsed.data.providerId, removed: true, blockedByJobs: false }
+  }
+
+  async setComputeHostPassword(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordBeginRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a valid Compute Host password handoff.')
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    const now = Date.now()
+    const status = {
+      version: 1 as const,
+      ...parsed.data,
+      status: 'pending' as const,
+      createdAt: now,
+      updatedAt: now
+    }
+    return writeComputePasswordHandoffStatus(this.submissionRoot, status)
+  }
+
+  async submitComputeHostPassword(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordSubmitRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a handoffId and hidden password.')
+    const compute = this.ports.compute
+    if (!compute?.createPassword || !compute.resetPassword || !compute.changeAuthentication) {
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Compute Host password operations are unavailable.'
+      )
+    }
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    const profile = this.submissionRoot
+    const status = await readComputePasswordHandoffStatus(profile, parsed.data.handoffId)
+    if (status.status === 'completed' || status.status === 'failed') return status
+    const processing = await updateComputePasswordHandoffStatus(profile, status, {
+      status: 'processing'
+    })
+    try {
+      const passwordRequired =
+        processing.action !== 'change' || processing.authenticationMode === 'password'
+      if (passwordRequired && parsed.data.password === undefined)
+        throw new TaskRunnerError('invalid_request', 'This handoff requires a hidden password.')
+      let result:
+        | Awaited<ReturnType<NonNullable<typeof compute.createPassword>>>
+        | Awaited<ReturnType<NonNullable<typeof compute.resetPassword>>>
+        | Awaited<ReturnType<NonNullable<typeof compute.changeAuthentication>>>
+      if (processing.action === 'create') {
+        if (!processing.sshAlias || !processing.username || processing.port === undefined)
+          throw new TaskRunnerError('invalid_request', 'The create handoff is incomplete.')
+        result = await compute.createPassword({
+          authenticationMode: 'password',
+          sshAlias: processing.sshAlias,
+          ...(processing.displayName === undefined ? {} : { displayName: processing.displayName }),
+          ...(processing.executionMode === undefined
+            ? {}
+            : { executionMode: processing.executionMode }),
+          username: processing.username,
+          port: processing.port,
+          password: parsed.data.password!,
+          operationId: processing.operationId
+        })
+      } else if (processing.action === 'reset') {
+        if (!processing.providerId || processing.expectedRevision === undefined)
+          throw new TaskRunnerError('invalid_request', 'The reset handoff is incomplete.')
+        result = await compute.resetPassword({
+          providerId: processing.providerId,
+          password: parsed.data.password!,
+          operationId: processing.operationId,
+          expectedAuthenticationRevision: processing.expectedRevision
+        })
+      } else {
+        if (
+          !processing.providerId ||
+          processing.expectedRevision === undefined ||
+          !processing.authenticationMode
+        )
+          throw new TaskRunnerError('invalid_request', 'The change handoff is incomplete.')
+        result = await compute.changeAuthentication({
+          providerId: processing.providerId,
+          expectedRevision: processing.expectedRevision,
+          operationId: processing.operationId,
+          authenticationMode: processing.authenticationMode,
+          ...(processing.username === undefined ? {} : { username: processing.username }),
+          ...(processing.port === undefined ? {} : { port: processing.port }),
+          ...(processing.identityFile === undefined
+            ? {}
+            : { identityFile: processing.identityFile }),
+          ...(processing.authenticationMode === 'password'
+            ? { password: parsed.data.password! }
+            : {})
+        })
+      }
+      if (!result.ok) {
+        return updateComputePasswordHandoffStatus(profile, processing, {
+          status: 'failed',
+          errorCode: result.errorCode
+        })
+      }
+      const host = projectComputeHost(result.host)
+      return updateComputePasswordHandoffStatus(profile, processing, {
+        status: 'completed',
+        providerId: host.providerId,
+        resultRevision: host.authentication?.revision
+      })
+    } catch (error) {
+      return updateComputePasswordHandoffStatus(profile, processing, {
+        status: 'failed',
+        errorCode:
+          error instanceof TaskRunnerError && /^[a-z][a-z0-9_]{1,63}$/.test(error.code)
+            ? error.code
+            : 'request_failed'
+      })
+    }
+  }
+
+  async getComputeHostPasswordHandoff(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordHandoffRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a valid Compute Host handoffId.')
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    // Validate the id before reading from disk and return only the secret-free status record.
+    computePasswordHandoffId.parse(parsed.data.handoffId)
+    return readComputePasswordHandoffStatus(this.submissionRoot, parsed.data.handoffId)
   }
 
   listProjectFiles(request: unknown): Promise<ProjectFilesPage> {

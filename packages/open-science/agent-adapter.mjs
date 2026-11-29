@@ -40,9 +40,9 @@ For the README setup request, install or connect MCP, discover capabilities, che
 
 Use list_runtimes and list_providers to find the runtime, providers, and models supported by this version. Ask the user to choose when they have not made a selection. Select and prepare only an authorized runtime. For a custom API provider, collect the base URL, model ID, and exact API protocol in this conversation; for an official provider, use the vendor and region from discovery. Save and verify with save_api_provider. For a new API key, omit both apiKeyEnv and credentialRef: this is the default terminal handoff. If it returns enter_provider_credential, display its command verbatim for the user to run in a terminal on the Open-Science host; do not ask the user to choose an environment variable or credential reference first. After the user finishes, follow verify, and match the returned provider ID, model and lastValidated protocol. Use activate_provider only for the user's authorized selection and with the active selection you observed before setup. Use configure_provider for the offered keyless option. Set credentialRef or apiKeyEnv only when the user explicitly names an existing one. Never request a secret in chat or pass its value as a tool argument. For OAuth, use the supported sign-in handoff and let the user complete consent. Recheck the same profile afterward.
 
-For model connection choices, call list_model_connection_options for the selected framework. It reports only compatible, lastValidated non-secret candidates and the five supported methods. For reuse_agent_api_configuration, the user must name exactly one available credentialRef or apiKeyEnv; the handoff checks that reference in the local process and never treats an API Provider alone as reusable Agent configuration. Begin a user handoff with begin_model_connection_handoff and retain its handoffId; for a new API key, pass that handoffId to save_api_provider so the later Provider and activation remain linked. Query get_model_connection_handoff after the user or local terminal completes the action, and use cancel_model_connection_handoff when the user cancels. The only successful state is completed after the same Profile, Provider, model and validation evidence are observed. requested and user_action_required are pending, launch_requested only means that a page was opened, and expired or failed must not trigger a silent retry or account switch. These records never contain keys, tokens, credential contents or one-time authentication material.
+For model connection choices, call list_model_connection_options for the selected framework. For first-time local subscription reuse, the user must explicitly choose reuse and an exact model: Codex and Claude Code can omit providerId; CodeBuddy must choose the China or International providerId from the returned targets. Begin reuse_agent_subscription, then call import_agent_subscription with its handoffId only after that authorization. This reuses the existing subscription owner, never accepts tokens or auth paths, and validates the requested model before saving. Use activate_provider only after the user chooses activation, then query the original handoff for completed. A WorkBuddy profile or an API/gateway login is not CodeBuddy or Codex subscription proof. If login is missing, follow the same-profile model setup handoff; do not inspect or copy auth files. It reports only compatible, lastValidated non-secret candidates and the five supported methods. For reuse_agent_api_configuration, the user must name exactly one available credentialRef or apiKeyEnv; the handoff checks that reference in the local process and never treats an API Provider alone as reusable Agent configuration. Begin a user handoff with begin_model_connection_handoff and retain its handoffId; for a new API key, pass that handoffId to save_api_provider so the later Provider and activation remain linked. Query get_model_connection_handoff after the user or local terminal completes the action, and use cancel_model_connection_handoff when the user cancels. The only successful state is completed after the same Profile, Provider, model and validation evidence are observed. requested and user_action_required are pending, launch_requested only means that a page was opened, and expired or failed must not trigger a silent retry or account switch. These records never contain keys, tokens, credential contents or one-time authentication material.
 
-For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
+For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias or address and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use set_compute_host_password to create a Profile-bound hidden-input handoff, show its local CLI command, and then query get_compute_host_password_handoff. The password is entered in the local TTY and never sent in MCP JSON. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
 
 Notebook status includes Python and R. For a general setup request, report both without picking or installing a language. Check the requested language before research. With authorization, prepare that language using prepare_notebook_environment. Generate and keep an operationId before submitting. After a timeout or disconnect, call get_notebook_environment_operation with the same language and ID. To cancel, use cancel_notebook_environment_operation with that same target and check the result. Use repair_notebook_environment only for a requested repair of the selected app-managed default environment. Recheck readiness after installation: environment setup, binding approval and Notebook execution are separate. System dependencies, isolation and memory can still block execution independently.
 
@@ -801,6 +801,7 @@ async function setupClient({ getClient, signal }, marker) {
 
 const computeHostSaveFields = {
   displayName: z.string().trim().min(1).max(256).optional(),
+  username: z.string().trim().min(1).max(256).optional(),
   user: z.string().trim().min(1).max(256).optional(),
   port: z.number().int().min(1).max(65535).optional(),
   identityFile: z.string().trim().min(1).max(4096).optional(),
@@ -813,6 +814,10 @@ const computeHostSave = z.union([
   }),
   z.strictObject({
     providerId: safeId,
+    ...computeHostSaveFields
+  }),
+  z.strictObject({
+    address: z.string().trim().min(1).max(256),
     ...computeHostSaveFields
   })
 ])
@@ -845,6 +850,7 @@ async function providerSetup(request, context, client = undefined) {
   if (result?.ok && data) return data
   const code = [
     'configuration_conflict',
+    'runtime_unavailable',
     'credential_invalid',
     'provider_credential_missing',
     'invalid_request',
@@ -888,6 +894,19 @@ const modelConnectionMethodsWithProvider = new Set([
   'reuse_agent_api_configuration'
 ])
 const subscriptionAuthentication = new Set(['user-sign-in', 'app-managed'])
+const subscriptionImportTargets = {
+  codex: [{ providerId: 'builtin-codex-subscription' }],
+  'claude-code': [{ providerId: 'builtin-claude-shared' }],
+  codebuddy: [
+    { providerId: 'builtin-codebuddy-china', site: 'internal' },
+    { providerId: 'builtin-codebuddy-international', site: 'external' }
+  ]
+}
+const isSubscriptionImport = (record) =>
+  record.method === 'reuse_agent_subscription' &&
+  subscriptionImportTargets[record.framework]?.some(
+    ({ providerId }) => providerId === record.providerId
+  )
 const modelHandoffAuthenticationAllowed = (method, authentication) => {
   if (method === 'reuse_agent_subscription' || method === 'open_science_subscription')
     return subscriptionAuthentication.has(authentication)
@@ -951,10 +970,24 @@ const modelConnectionOptions = (framework, profile, options) => {
     methods: [
       {
         method: 'reuse_agent_subscription',
-        status: 'user_action_required',
+        status: ['opencode', 'pi'].includes(framework) ? 'unavailable' : 'user_action_required',
         candidates: [],
-        reason: 'subscription_harness_verification_required',
-        next: [next('list_providers')]
+        reason: subscriptionImportTargets[framework]
+          ? 'subscription_import_confirmation_required'
+          : ['opencode', 'pi'].includes(framework)
+            ? 'subscription_reuse_not_supported_by_framework'
+            : 'subscription_harness_verification_required',
+        next: subscriptionImportTargets[framework]
+          ? [
+              next('begin_model_connection_handoff', {
+                framework,
+                method: 'reuse_agent_subscription'
+              })
+            ]
+          : [next('list_providers')],
+        ...(subscriptionImportTargets[framework]
+          ? { targets: subscriptionImportTargets[framework] }
+          : {})
       },
       {
         method: 'reuse_agent_api_configuration',
@@ -987,6 +1020,12 @@ const modelConnectionOptions = (framework, profile, options) => {
 }
 
 const handoffNext = (record) => {
+  if (isSubscriptionImport(record))
+    return {
+      action: 'import_agent_subscription',
+      arguments: { handoffId: record.handoffId },
+      handoffId: record.handoffId
+    }
   if (record.method === 'new_api_key')
     return {
       action: 'save_api_provider',
@@ -1029,7 +1068,28 @@ const loadHandoffOrAgentError = async (profile, handoffId) => {
 }
 
 const beginModelConnectionHandoff = async (args, context) => {
+  if (args.method === 'reuse_agent_subscription' && ['opencode', 'pi'].includes(args.framework))
+    throw new AgentError('invalid_request', {
+      message:
+        'This Open-Science framework has no native subscription reuse owner. Use the supported Provider setup options; OpenCode Go uses the existing API-key Provider workflow.',
+      next: [{ action: 'list_model_connection_options', arguments: { framework: args.framework } }]
+    })
   const { options, profile } = await providerOptionsForModelConnection(args.framework, context)
+  const targets =
+    args.method === 'reuse_agent_subscription' && subscriptionImportTargets[args.framework]
+  const target =
+    targets &&
+    (args.providerId
+      ? targets.find(({ providerId }) => providerId === args.providerId)
+      : targets.length === 1
+        ? targets[0]
+        : undefined)
+  if (targets && (!target || !args.model))
+    throw new AgentError('invalid_request', {
+      message:
+        'Choose an exact model and a subscription target from list_model_connection_options; CodeBuddy requires an explicit China or International providerId.'
+    })
+  const providerId = target?.providerId ?? args.providerId
   if (args.apiKeyEnv && args.credentialRef)
     throw new AgentError('invalid_request', {
       message: 'Choose either an API key environment variable or a credential reference.'
@@ -1060,9 +1120,12 @@ const beginModelConnectionHandoff = async (args, context) => {
   }
   let provider
   let model = args.model
-  if (args.providerId) {
-    provider = options.providers.find(({ id }) => id === args.providerId)
-    if (!provider) throw new AgentError('invalid_request', { message: 'Provider was not found.' })
+  if (providerId) {
+    provider = options.providers.find(({ id }) => id === providerId)
+    if (!provider && !target)
+      throw new AgentError('invalid_request', { message: 'Provider was not found.' })
+  }
+  if (provider) {
     if (!modelHandoffAuthenticationAllowed(args.method, provider.authentication))
       throw new AgentError('invalid_request', {
         message: 'The selected Provider authentication does not match this connection method.'
@@ -1074,7 +1137,7 @@ const beginModelConnectionHandoff = async (args, context) => {
         message: 'Model was not found for the selected Provider.'
       })
   }
-  if (modelConnectionMethodsWithProvider.has(args.method) && (!args.providerId || !model))
+  if (modelConnectionMethodsWithProvider.has(args.method) && (!providerId || !model))
     throw new AgentError('invalid_request', {
       message: 'Choose a Provider and model for this connection method.'
     })
@@ -1082,7 +1145,7 @@ const beginModelConnectionHandoff = async (args, context) => {
     profile,
     framework: args.framework,
     method: args.method,
-    ...(args.providerId ? { providerId: args.providerId } : {}),
+    ...(providerId ? { providerId } : {}),
     ...(model ? { model } : {}),
     ...(args.apiKeyEnv ? { apiKeyEnv: args.apiKeyEnv } : {}),
     ...(args.credentialRef ? { credentialRef: args.credentialRef } : {})
@@ -1096,6 +1159,10 @@ const getModelConnectionHandoff = async ({ handoffId }, context) => {
   const record = await loadHandoffOrAgentError(profile, handoffId)
   if (['completed', 'cancelled', 'expired', 'failed'].includes(record.status))
     return projectHandoff(record, { profile })
+  if (isSubscriptionImport(record) && !record.subscriptionValidated) {
+    const pending = await updateModelHandoff({ profile, record, status: 'user_action_required' })
+    return projectHandoff(pending, { profile })
+  }
   let options
   try {
     options = await providerSetup(
@@ -1158,6 +1225,10 @@ const getModelConnectionHandoff = async ({ handoffId }, context) => {
   }
   const provider = options.providers.find(({ id }) => id === record.providerId)
   if (!provider) {
+    if (isSubscriptionImport(record)) {
+      const pending = await updateModelHandoff({ profile, record, status: 'user_action_required' })
+      return projectHandoff(pending, { profile })
+    }
     const failed = await updateModelHandoff({
       profile,
       record,
@@ -1215,8 +1286,24 @@ const getModelConnectionHandoff = async ({ handoffId }, context) => {
     record,
     status: 'user_action_required'
   })
+  const activationNext =
+    validated && !active
+      ? [
+          {
+            action: 'activate_provider',
+            arguments: {
+              framework: record.framework,
+              providerId: record.providerId,
+              model: record.model,
+              expectedActiveProviderId: options.active.providerId,
+              expectedActiveModel: options.active.model
+            }
+          }
+        ]
+      : undefined
   return projectHandoff(pending, {
     profile,
+    ...(activationNext ? { next: activationNext } : {}),
     observed: {
       providerId: record.providerId,
       model: record.model,
@@ -1251,6 +1338,62 @@ const cancelModelConnectionHandoff = async ({ handoffId }, context) => {
   return projectHandoff(await updateModelHandoff({ profile, record, status: 'cancelled' }), {
     profile
   })
+}
+
+const importAgentSubscription = async ({ handoffId }, context) => {
+  const client = await context.getClient()
+  const profile = client.configRoot ?? context.configRoot
+  const record = await loadHandoffOrAgentError(profile, handoffId)
+  if (!isSubscriptionImport(record) || !record.model)
+    throw new AgentError('invalid_request', {
+      message: 'Choose a supported subscription reuse handoff and an exact model.'
+    })
+  if (['completed', 'cancelled', 'expired', 'failed'].includes(record.status))
+    return projectHandoff(record, { profile })
+  const target = subscriptionImportTargets[record.framework].find(
+    ({ providerId }) => providerId === record.providerId
+  )
+  try {
+    await providerSetup(
+      {
+        action: 'provider-import-subscription',
+        framework: record.framework,
+        model: record.model,
+        ...(target.site ? { site: target.site } : {})
+      },
+      context,
+      client
+    )
+  } catch (error) {
+    if (
+      error instanceof AgentError &&
+      ['credential_invalid', 'provider_credential_missing', 'runtime_unavailable'].includes(
+        error.details.code
+      )
+    )
+      throw new AgentError(error.details.code, {
+        requiresUser: true,
+        next: [
+          error.details.code === 'runtime_unavailable'
+            ? { action: 'prepare_runtime', arguments: { framework: record.framework } }
+            : { action: 'open_setup', arguments: { section: 'model', handoffId } },
+          { action: 'get_model_connection_handoff', arguments: { handoffId } }
+        ]
+      })
+    throw error
+  }
+  const current = await loadHandoffOrAgentError(profile, handoffId)
+  if (['completed', 'cancelled', 'expired', 'failed'].includes(current.status))
+    return projectHandoff(current, { profile })
+  await updateModelHandoff({
+    profile,
+    record: current,
+    status: 'user_action_required',
+    subscriptionValidated: true
+  })
+  // Saving and validating credentials does not authorize activation. Recheck the same
+  // target; the regular handoff exposes the observed CAS inputs for activate_provider.
+  return getModelConnectionHandoff({ handoffId }, context)
 }
 
 export const saveProviderInTerminal = async (
@@ -1515,7 +1658,7 @@ const definitions = [
     name: 'begin_model_connection_handoff',
     group: 'setup',
     description:
-      'Create a Profile-bound model connection handoff record without accepting a secret. It returns requested status and the next user or Agent action. Query get_model_connection_handoff after the action completes.',
+      'Create a Profile-bound model connection handoff record without accepting a secret. For Codex or Claude Code reuse_agent_subscription, supply an explicit model and omit providerId on first use. CodeBuddy requires the China or International providerId from list_model_connection_options targets. No saved Provider is required; the next action reuses the local subscription only after user authorization. Do not use API vendor IDs as saved subscription Providers. It returns requested status and the next user or Agent action. Query get_model_connection_handoff after the action completes.',
     inputSchema: z.strictObject({
       framework: frameworkInput,
       method: modelConnectionMethodInput,
@@ -1531,6 +1674,17 @@ const definitions = [
     exposure: { cli: true, mcp: true },
     serviceCapability: 'provider-setup',
     handler: beginModelConnectionHandoff
+  },
+  {
+    name: 'import_agent_subscription',
+    group: 'setup',
+    description:
+      'After the user explicitly chooses to reuse an existing local Codex, Claude Code, or CodeBuddy CLI subscription, connect it to the selected Open-Science Profile and validate the exact model through the existing authentication owner. Requires a reuse_agent_subscription handoff from begin_model_connection_handoff; no existing Provider is needed. CodeBuddy uses the explicitly chosen China or International target. WorkBuddy Desktop login does not establish CodeBuddy authentication. Accepts no credentials or paths and returns no secrets. Does not activate or replace the active model. Follow activation only with user authorization. If no supported local login is available, offer the returned same-profile sign-in handoff.',
+    inputSchema: z.strictObject({ handoffId: z.uuid() }),
+    annotations: { ...setupWrite, idempotentHint: false },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'provider-setup',
+    handler: importAgentSubscription
   },
   {
     name: 'get_model_connection_handoff',
@@ -1673,7 +1827,7 @@ const definitions = [
     name: 'activate_provider',
     group: 'setup',
     description:
-      'Validate and activate an explicitly chosen saved API provider and model. Copy the active provider and model from list_providers, including nulls for an empty selection. A different or changed selection is a conflict. For subscription authentication, use the user sign-in handoff.',
+      'Validate and activate an explicitly chosen saved API provider or validated Codex, Claude Code, or CodeBuddy subscription and model. Copy the active provider and model from list_providers, including nulls for an empty selection. A different or changed selection is a conflict. First-time subscription reuse requires begin_model_connection_handoff and import_agent_subscription before activation; other subscription types use their sign-in handoff.',
     inputSchema: z.strictObject({
       framework: frameworkInput,
       providerId: safeId,
@@ -1743,6 +1897,67 @@ const definitions = [
     serviceCapability: 'compute-hosts',
     handler: async ({ providerId }, context) =>
       (await setupClient(context, 'compute-hosts')).removeComputeHost(providerId, {
+        signal: context.signal
+      })
+  },
+  {
+    name: 'set_compute_host_password',
+    group: 'setup',
+    description:
+      'Create a local hidden-input handoff for setting or rotating one SSH Compute Host password. The schema never accepts a password. Run the returned local CLI handoff in a TTY, then query the handoff ID for its secret-free result.',
+    inputSchema: z.strictObject({
+      action: z.enum(['create', 'reset', 'change']),
+      handoffId: z.string().uuid(),
+      operationId: z.string().trim().min(1).max(255),
+      providerId: safeId.optional(),
+      sshAlias: z.string().trim().min(1).max(256).optional(),
+      address: z.string().trim().min(1).max(256).optional(),
+      displayName: z.string().trim().min(1).max(256).optional(),
+      username: z.string().trim().min(1).max(256).optional(),
+      port: z.number().int().min(1).max(65535).optional(),
+      identityFile: z.string().trim().min(1).max(4096).optional(),
+      executionMode: z.enum(['direct_ssh', 'slurm']).optional(),
+      authenticationMode: z.enum(['ssh_config', 'password']).optional(),
+      expectedRevision: z.number().int().nonnegative().optional()
+    }),
+    annotations: { ...setupWrite, idempotentHint: true, openWorldHint: false },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async (args, context) => {
+      const client = await setupClient(context, 'compute-hosts')
+      const { address, ...handoff } = args
+      const status = await client.setComputeHostPassword(
+        address === undefined ? handoff : { ...handoff, sshAlias: handoff.sshAlias ?? address },
+        { signal: context.signal }
+      )
+      const profile = client.configRoot ?? context.configRoot
+      return {
+        ...status,
+        handoffCommand: {
+          executable: 'open-science',
+          argv: [
+            'compute',
+            'host',
+            'set-password',
+            '--handoff-id',
+            args.handoffId,
+            ...(profile ? ['--profile', profile] : [])
+          ]
+        }
+      }
+    }
+  },
+  {
+    name: 'get_compute_host_password_handoff',
+    group: 'setup',
+    description:
+      'Read the secret-free status of one SSH Compute Host password handoff. It never reads or returns a password.',
+    inputSchema: z.strictObject({ handoffId: z.string().uuid() }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: 'compute-hosts',
+    handler: async ({ handoffId }, context) =>
+      (await setupClient(context, 'compute-hosts')).getComputeHostPasswordHandoff(handoffId, {
         signal: context.signal
       })
   },

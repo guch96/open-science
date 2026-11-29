@@ -8,6 +8,7 @@ import { agentInputSchema, listMcpCapabilities } from './agent-adapter.mjs'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
 import { createResearchMcpServer } from './mcp.mjs'
 import { OpenScienceApiError, OpenScienceClient } from './index.mjs'
+import type { BootstrapProviderOptions } from '../../src/shared/bootstrap'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -60,7 +61,13 @@ it('exposes service lifecycle tools only through Core', async () => {
   const { client: research } = await groupedHarness(vi.fn(), 'research')
   const { client: literature } = await groupedHarness(vi.fn(), 'literature')
   expect((await core.listTools()).tools.map((tool) => tool.name)).toEqual(
-    expect.arrayContaining(['get_service_status', 'start_service'])
+    expect.arrayContaining(['get_service_status', 'start_service', 'import_agent_subscription'])
+  )
+  expect((await research.listTools()).tools.map((tool) => tool.name)).not.toContain(
+    'import_agent_subscription'
+  )
+  expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toContain(
+    'import_agent_subscription'
   )
   expect((await research.listTools()).tools.map((tool) => tool.name)).not.toEqual(
     expect.arrayContaining(['get_service_status', 'start_service'])
@@ -69,6 +76,332 @@ it('exposes service lifecycle tools only through Core', async () => {
     expect.arrayContaining(['get_service_status', 'start_service'])
   )
 })
+
+it('allows a first Codex subscription handoff before a Provider exists', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-first-subscription-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const sdk = {
+    configRoot: profile,
+    health: vi.fn(async () => ({ taskCapabilities: ['provider-setup'] })),
+    bootstrap: vi.fn(async () => ({
+      ok: true,
+      providerOptions: { active: { providerId: null, model: null }, providers: [] }
+    }))
+  }
+  const { client } = await harness(
+    vi.fn(async () => sdk),
+    profile
+  )
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { framework: 'codex', method: 'reuse_agent_subscription', model: 'gpt-6.1-terra' }
+  })
+  expect(started.isError).not.toBe(true)
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  expect(started.structuredContent).toMatchObject({
+    result: {
+      providerId: 'builtin-codex-subscription',
+      model: 'gpt-6.1-terra',
+      status: 'requested',
+      next: [{ action: 'import_agent_subscription', arguments: { handoffId } }]
+    }
+  })
+  const pending = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(pending.structuredContent).toMatchObject({ result: { status: 'user_action_required' } })
+})
+
+it.each([
+  {
+    framework: 'codex',
+    providerId: 'builtin-codex-subscription',
+    type: 'codex-shared',
+    model: 'gpt-6.1-terra'
+  },
+  {
+    framework: 'claude-code',
+    providerId: 'builtin-claude-shared',
+    type: 'claude-shared',
+    model: 'claude-sonnet-4-6'
+  },
+  {
+    framework: 'codebuddy',
+    providerId: 'builtin-codebuddy-china',
+    type: 'codebuddy-subscription',
+    model: 'hy4std',
+    site: 'internal'
+  },
+  {
+    framework: 'codebuddy',
+    providerId: 'builtin-codebuddy-international',
+    type: 'codebuddy-subscription',
+    model: 'default-model',
+    site: 'external'
+  }
+] as const)('imports $providerId without activating or accepting secrets', async (target) => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-import-subscription-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const providerOptions: BootstrapProviderOptions = {
+    framework: target.framework,
+    selectedFramework: null,
+    active: { providerId: null, model: null },
+    providers: [],
+    official: [],
+    customProtocols: [],
+    credentialRefs: []
+  }
+  const bootstrap = vi.fn(async (request: { action: string; model?: string }) => {
+    if (request.action === 'provider-import-subscription') {
+      expect(request).toEqual({
+        action: 'provider-import-subscription',
+        framework: target.framework,
+        model: target.model,
+        ...('site' in target ? { site: target.site } : {})
+      })
+      providerOptions.providers = [
+        {
+          id: target.providerId,
+          name: 'Codex subscription',
+          type: target.type,
+          authentication: 'user-sign-in',
+          models: [
+            {
+              id: target.model,
+              compatible: true,
+              apiEndpoints: ['responses'],
+              credentialRequired: false
+            }
+          ],
+          lastValidated: { model: target.model, protocol: 'responses' }
+        }
+      ]
+      return {
+        ok: true,
+        providerSetup: {
+          providerId: target.providerId,
+          framework: target.framework,
+          model: request.model,
+          saved: true,
+          validation: 'passed',
+          active: false
+        }
+      }
+    }
+    return { ok: true, providerOptions }
+  })
+  const { client } = await harness(
+    vi.fn(async () => ({
+      configRoot: profile,
+      health: async () => ({ taskCapabilities: ['provider-setup'] }),
+      bootstrap
+    })),
+    profile
+  )
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: target.framework,
+      method: 'reuse_agent_subscription',
+      providerId: target.providerId,
+      model: target.model
+    }
+  })
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  const secret = await client.callTool({
+    name: 'import_agent_subscription',
+    arguments: {
+      handoffId,
+      token: 'must-not-be-accepted'
+    }
+  })
+  expect(secret.isError).toBe(true)
+  expect(
+    bootstrap.mock.calls.some(([request]) => request.action === 'provider-import-subscription')
+  ).toBe(false)
+  const imported = await client.callTool({
+    name: 'import_agent_subscription',
+    arguments: { handoffId }
+  })
+  expect(imported.isError).not.toBe(true)
+  expect(imported.structuredContent).toMatchObject({
+    result: {
+      handoffId,
+      status: 'user_action_required',
+      next: [{ action: 'activate_provider' }],
+      observed: { validated: true, active: false, next: [{ action: 'activate_provider' }] }
+    }
+  })
+  expect(providerOptions.active).toEqual({ providerId: null, model: null })
+  providerOptions.active = { providerId: target.providerId, model: target.model }
+  const completed = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(completed.structuredContent).toMatchObject({ result: { status: 'completed', handoffId } })
+
+  const pending = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: target.framework,
+      method: 'reuse_agent_subscription',
+      providerId: target.providerId,
+      model: target.model
+    }
+  })
+  const cancelledId = (pending.structuredContent?.result as { handoffId: string }).handoffId
+  const beforeImport = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId: cancelledId }
+  })
+  expect(beforeImport.structuredContent).toMatchObject({
+    result: { status: 'user_action_required', next: [{ action: 'import_agent_subscription' }] }
+  })
+  await client.callTool({
+    name: 'cancel_model_connection_handoff',
+    arguments: { handoffId: cancelledId }
+  })
+  const count = bootstrap.mock.calls.length
+  const cancelled = await client.callTool({
+    name: 'import_agent_subscription',
+    arguments: { handoffId: cancelledId }
+  })
+  expect(cancelled.structuredContent).toMatchObject({ result: { status: 'cancelled' } })
+  expect(bootstrap.mock.calls.length).toBe(count)
+})
+
+it('sanitizes a failed first subscription import and preserves the requested scope', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-import-subscription-failure-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const { client } = await harness(
+    vi.fn(async () => ({
+      configRoot: profile,
+      health: async () => ({ taskCapabilities: ['provider-setup'] }),
+      bootstrap: async (request: { action: string }) =>
+        request.action === 'provider-options'
+          ? {
+              ok: true,
+              providerOptions: { active: { providerId: null, model: null }, providers: [] }
+            }
+          : { ok: false, code: 'credential_invalid', message: 'private-token-must-not-escape' }
+    })),
+    profile
+  )
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: {
+      framework: 'codex',
+      method: 'reuse_agent_subscription',
+      model: 'gpt-6.1-terra'
+    }
+  })
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  const result = await client.callTool({
+    name: 'import_agent_subscription',
+    arguments: { handoffId }
+  })
+  expect(result.structuredContent).toMatchObject({ error: { code: 'credential_invalid' } })
+  expect(JSON.stringify(result)).not.toContain('private-token-must-not-escape')
+  const status = await client.callTool({
+    name: 'get_model_connection_handoff',
+    arguments: { handoffId }
+  })
+  expect(status.structuredContent).toMatchObject({
+    result: {
+      status: 'user_action_required',
+      model: 'gpt-6.1-terra',
+      providerId: 'builtin-codex-subscription'
+    }
+  })
+})
+
+it('requires an explicit CodeBuddy site target and rejects unrelated subscription IDs', async () => {
+  const { client } = await harness(
+    vi.fn(async () => ({
+      health: async () => ({ taskCapabilities: ['provider-setup'] }),
+      bootstrap: async () => ({
+        ok: true,
+        providerOptions: { active: { providerId: null, model: null }, providers: [] }
+      })
+    }))
+  )
+  const options = await client.callTool({
+    name: 'list_model_connection_options',
+    arguments: { framework: 'codebuddy' }
+  })
+  expect(options.structuredContent).toMatchObject({
+    result: {
+      methods: expect.arrayContaining([
+        expect.objectContaining({
+          method: 'reuse_agent_subscription',
+          candidates: [],
+          targets: [
+            { providerId: 'builtin-codebuddy-china', site: 'internal' },
+            { providerId: 'builtin-codebuddy-international', site: 'external' }
+          ]
+        })
+      ])
+    }
+  })
+  for (const args of [
+    { framework: 'codebuddy', model: 'hy4std' },
+    { framework: 'codex', providerId: 'openai', model: 'gpt-6.1-terra' },
+    {
+      framework: 'claude-code',
+      providerId: 'builtin-codex-subscription',
+      model: 'claude-sonnet-4-6'
+    },
+    { framework: 'codex' }
+  ]) {
+    const result = await client.callTool({
+      name: 'begin_model_connection_handoff',
+      arguments: { ...args, method: 'reuse_agent_subscription' }
+    })
+    expect(result.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  }
+})
+
+it.each(['opencode', 'pi'])(
+  'does not invent native subscription import for %s',
+  async (framework) => {
+    const { client } = await harness(
+      vi.fn(async () => ({
+        health: async () => ({ taskCapabilities: ['provider-setup'] }),
+        bootstrap: async () => ({
+          ok: true,
+          providerOptions: { active: { providerId: null, model: null }, providers: [] }
+        })
+      }))
+    )
+    const options = await client.callTool({
+      name: 'list_model_connection_options',
+      arguments: { framework }
+    })
+    expect(options.structuredContent).toMatchObject({
+      result: {
+        methods: expect.arrayContaining([
+          expect.objectContaining({
+            method: 'reuse_agent_subscription',
+            status: 'unavailable',
+            reason: 'subscription_reuse_not_supported_by_framework'
+          }),
+          expect.objectContaining({ method: 'new_api_key', status: 'available' })
+        ])
+      }
+    })
+    const result = await client.callTool({
+      name: 'begin_model_connection_handoff',
+      arguments: { framework, method: 'reuse_agent_subscription', model: 'model-1' }
+    })
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: 'invalid_request',
+        next: [{ action: 'list_model_connection_options', arguments: { framework } }]
+      }
+    })
+  }
+)
 
 it('lists five non-secret model connection methods and tracks handoff status', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-model-handoff-'))
@@ -337,6 +670,8 @@ it('exposes Compute Host management only through Core setup', async () => {
   const computeTools = [
     'list_compute_hosts',
     'save_compute_host',
+    'set_compute_host_password',
+    'get_compute_host_password_handoff',
     'test_compute_host',
     'remove_compute_host'
   ]
@@ -359,6 +694,14 @@ it('exposes Compute Host management only through Core setup', async () => {
     ])
   )
   expect(JSON.stringify(schema)).not.toMatch(/password|privateKey|credential|secret/i)
+  const handoff = listMcpCapabilities('core').find(
+    ({ name }) => name === 'set_compute_host_password'
+  )
+  expect(handoff?.serviceCapability).toBe('compute-hosts')
+  const handoffSchema = agentInputSchema(handoff!) as { properties?: Record<string, unknown> }
+  expect(Object.keys(handoffSchema.properties ?? {})).not.toEqual(
+    expect.arrayContaining(['password', 'privateKey', 'credentialRef', 'secret'])
+  )
 })
 
 it('checks a stopped Profile without connecting to the service', async () => {

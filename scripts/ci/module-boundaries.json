@@ -2522,6 +2522,7 @@
       "sources": [
         "src/main/web-service/application-event-projections.ts",
         "src/main/web-service/auth.ts",
+        "src/main/web-service/compute-password-handoff.ts",
         "src/main/web-service/http-server.ts",
         "src/main/web-service/index.ts",
         "src/main/web-service/internal-web-event-stream.ts",
@@ -2538,6 +2539,7 @@
         "src/main/web-service/application-event-projections.test.ts",
         "src/main/web-service/artifact-download.integration.test.ts",
         "src/main/web-service/auth.test.ts",
+        "src/main/web-service/compute-password-handoff.test.ts",
         "src/main/web-service/controller.test.ts",
         "src/main/web-service/http-server.test.ts",
         "src/main/web-service/index.test.ts",

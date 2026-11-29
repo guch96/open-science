@@ -42,6 +42,7 @@ const recordSchema = z.strictObject({
     .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
     .optional(),
   status: z.enum(MODEL_HANDOFF_STATUSES),
+  subscriptionValidated: z.boolean().optional(),
   createdAt: z.number().int().positive(),
   updatedAt: z.number().int().positive(),
   expiresAt: z.number().int().positive(),
@@ -142,6 +143,7 @@ export const updateModelHandoff = async ({
   model,
   apiKeyEnv,
   credentialRef,
+  subscriptionValidated,
   now = Date.now()
 }) => {
   assertProfile(record, profile)
@@ -153,6 +155,7 @@ export const updateModelHandoff = async ({
     ...(model === undefined ? {} : { model }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
     ...(credentialRef === undefined ? {} : { credentialRef }),
+    ...(subscriptionValidated === undefined ? {} : { subscriptionValidated }),
     ...(failureCode === undefined ? {} : { failureCode })
   })
   return writeRecord(profile, updated)

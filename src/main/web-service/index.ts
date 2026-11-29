@@ -8,7 +8,6 @@ import type { ApplicationCommandComposition } from '../application-command-compo
 import type { ApplicationEventSource } from '../application-events'
 import type { PermissionApprovalPresence } from '../permission-approval-presence'
 import type { ManagedNotebookSetup } from '../notebook/environment-lifecycle-workflows'
-import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { resolveConfigRoot } from '../storage-root'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { FileTaskRunJournal, type TaskRunJournal } from '../tasks/task-run-journal'
@@ -99,10 +98,7 @@ const createWebServiceController = (
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
     computeHosts?: TaskApiPorts['compute']
-    taskNotebook?: Pick<
-      NotebookRuntimeService,
-      'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
-    >
+    taskNotebook?: TaskApiPorts['notebook']
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts

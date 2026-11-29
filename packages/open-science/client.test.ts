@@ -299,6 +299,9 @@ describe('OpenScienceClient', () => {
         'getNotebookRunDetail',
         'releaseNotebookResources',
         'removeComputeHost',
+        'setComputeHostPassword',
+        'getComputeHostPasswordHandoff',
+        'submitComputeHostPassword',
         'switchSessionBranch',
         'getSession',
         'getSessionConfiguration',
@@ -431,20 +434,38 @@ describe('OpenScienceClient', () => {
     })
     await client.testComputeHost('ssh:cluster/1')
     await client.removeComputeHost('ssh:cluster/1')
+    await client.setComputeHostPassword({
+      action: 'reset',
+      handoffId: '11111111-1111-4111-8111-111111111111',
+      providerId: 'ssh:cluster/1',
+      operationId: 'reset-1',
+      expectedRevision: 1
+    })
+    await client.getComputeHostPasswordHandoff('11111111-1111-4111-8111-111111111111')
+    await client.submitComputeHostPassword(
+      '11111111-1111-4111-8111-111111111111',
+      'secret-password'
+    )
 
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       'http://127.0.0.1:44100/api/v1/compute/hosts',
       'http://127.0.0.1:44100/api/v1/compute/hosts?cursor=1&limit=2',
       'http://127.0.0.1:44100/api/v1/compute/hosts',
       'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1/test',
-      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1'
+      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff/11111111-1111-4111-8111-111111111111',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff/11111111-1111-4111-8111-111111111111/password'
     ])
     expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual([
       'GET',
       'GET',
       'PUT',
       'POST',
-      'DELETE'
+      'DELETE',
+      'POST',
+      'GET',
+      'POST'
     ])
     expect(JSON.parse(fetch.mock.calls[2]?.[1]?.body as string)).toEqual({
       providerId: 'ssh:cluster/1',
@@ -453,6 +474,11 @@ describe('OpenScienceClient', () => {
       port: 2222,
       identityFile: '/Users/researcher/.ssh/id_ed25519',
       executionMode: 'slurm'
+    })
+    expect(JSON.parse(fetch.mock.calls[5]?.[1]?.body as string)).not.toHaveProperty('password')
+    expect(JSON.parse(fetch.mock.calls[7]?.[1]?.body as string)).toMatchObject({
+      handoffId: '11111111-1111-4111-8111-111111111111',
+      password: 'secret-password'
     })
   })
 

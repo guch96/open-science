@@ -125,7 +125,9 @@ export type CreateComputeHostRequest = {
 export type SaveComputeHostRequest = Readonly<{
   providerId?: string
   sshAlias?: string
+  address?: string
   displayName?: string
+  username?: string
   user?: string
   port?: number
   identityFile?: string
@@ -138,6 +140,12 @@ export type ComputeHostAgentView = Readonly<{
   providerId: string
   displayName: string
   sshAlias: string
+  /** Effective non-secret target address resolved from the SSH alias, or the alias itself. */
+  address?: string
+  /** Effective SSH account resolved from the alias or an explicit user override. */
+  username?: string
+  /** Effective SSH port; defaults to 22 when the alias has no valid configured port. */
+  port?: number
   shape: ComputeHost['shape']
   executionMode: Extract<ComputeExecutionMode, 'direct_ssh' | 'slurm'>
   sshOverrides?: SshOverrides
@@ -165,6 +173,27 @@ export type ComputeHostRemovalResult = Readonly<{
   removed: boolean
   blockedByJobs: boolean
   blockingJobs?: ComputeHostDeletionBlocker[]
+}>
+
+/** Secret-free status returned for a local Compute Host password handoff. */
+export type ComputeHostPasswordHandoffStatus = Readonly<{
+  handoffId: string
+  action: 'create' | 'reset' | 'change'
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  operationId: string
+  providerId?: string
+  sshAlias?: string
+  displayName?: string
+  username?: string
+  port?: number
+  identityFile?: string
+  executionMode?: Extract<ComputeExecutionMode, 'direct_ssh' | 'slurm'>
+  authenticationMode?: ComputeAuthenticationMode
+  expectedRevision?: number
+  resultRevision?: number
+  errorCode?: string
+  createdAt: number
+  updatedAt: number
 }>
 
 export type SetComputeHostExecutionModeRequest = Readonly<{

@@ -342,6 +342,32 @@ export class OpenScienceClient {
     })
   }
 
+  setComputeHostPassword(request, options) {
+    return this.request('/api/v1/compute/hosts/password-handoff', {
+      ...options,
+      method: 'POST',
+      body: request
+    })
+  }
+
+  getComputeHostPasswordHandoff(handoffId, options) {
+    return this.request(`/api/v1/compute/hosts/password-handoff/${encodeURIComponent(handoffId)}`, {
+      ...options,
+      method: 'GET'
+    })
+  }
+
+  submitComputeHostPassword(handoffId, password, options) {
+    return this.request(
+      `/api/v1/compute/hosts/password-handoff/${encodeURIComponent(handoffId)}/password`,
+      {
+        ...options,
+        method: 'POST',
+        body: password === undefined ? { handoffId } : { handoffId, password }
+      }
+    )
+  }
+
   listConnectors(options) {
     return this.request(`/api/v1/connectors`, { ...options, method: 'GET' })
   }

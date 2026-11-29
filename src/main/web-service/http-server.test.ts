@@ -5740,7 +5740,25 @@ describe('Compute Host Task HTTP routes', () => {
     const remote = new OpenScienceClient({ baseUrl, token: 'remote-token' })
 
     expect((await local.health()).taskCapabilities).toContain('compute-hosts')
-    await expect(local.listComputeHosts()).resolves.toEqual({ hosts: [host] })
+    await expect(local.listComputeHosts()).resolves.toMatchObject({
+      hosts: [
+        expect.objectContaining({
+          providerId: 'ssh:cluster/1',
+          displayName: 'Cluster',
+          sshAlias: 'cluster',
+          shape: 'direct_ssh',
+          executionMode: 'direct_ssh',
+          authentication: {
+            mode: 'ssh_config',
+            credentialStatus: 'configured',
+            revision: 1
+          },
+          address: 'cluster',
+          username: expect.any(String),
+          port: 22
+        })
+      ]
+    })
     await expect(
       local.saveComputeHost({
         sshAlias: 'cluster',
@@ -5750,7 +5768,21 @@ describe('Compute Host Task HTTP routes', () => {
         identityFile: '/Users/researcher/.ssh/id_ed25519',
         executionMode: 'direct_ssh'
       })
-    ).resolves.toEqual(host)
+    ).resolves.toMatchObject({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      sshAlias: 'cluster',
+      shape: 'direct_ssh',
+      executionMode: 'direct_ssh',
+      authentication: {
+        mode: 'ssh_config',
+        credentialStatus: 'configured',
+        revision: 1
+      },
+      address: 'cluster',
+      username: expect.any(String),
+      port: 22
+    })
     await expect(local.testComputeHost('ssh:cluster/1')).resolves.toMatchObject({
       providerId: 'ssh:cluster/1',
       probe: { ok: true }
@@ -5764,6 +5796,7 @@ describe('Compute Host Task HTTP routes', () => {
     expect((await remote.health()).taskCapabilities).not.toContain('compute-hosts')
 
     expect(save).toHaveBeenCalledWith({
+      providerId: 'ssh:cluster/1',
       sshAlias: 'cluster',
       displayName: 'Cluster',
       user: 'researcher',
@@ -5773,7 +5806,7 @@ describe('Compute Host Task HTTP routes', () => {
     })
     expect(probe).toHaveBeenCalledWith('ssh:cluster/1')
     expect(remove).toHaveBeenCalledWith('ssh:cluster/1', {
-      allowPasswordCredentialDeletion: false
+      allowPasswordCredentialDeletion: true
     })
     await tasks.dispose()
   })

@@ -11,6 +11,12 @@ export type BootstrapRequest =
   | { action: 'status' | 'runtime' | 'codex-prepare' | 'codex-complete' }
   | { action: 'agent-runtime' | 'kilo-free'; framework: AgentFramework }
   | { action: 'provider-options'; framework?: AgentFramework }
+  | {
+      action: 'provider-import-subscription'
+      framework: 'codex' | 'claude-code' | 'codebuddy'
+      model: string
+      site?: 'internal' | 'external'
+    }
   | (BootstrapApiProviderDraft & { action: 'provider-credential-target'; providerId: string })
   | (BootstrapApiProviderDraft & {
       action: 'provider-save'
@@ -968,6 +974,12 @@ export type ComputeHostAgentView = {
   providerId: string
   displayName: string
   sshAlias: string
+  /** Effective non-secret target address resolved from the SSH alias, or the alias itself. */
+  address?: string
+  /** Effective SSH account resolved from the alias or an explicit user override. */
+  username?: string
+  /** Effective SSH port; defaults to 22 when the alias has no valid configured port. */
+  port?: number
   shape: 'direct_ssh' | 'scheduler_cluster' | 'bridge_runner'
   executionMode: 'direct_ssh' | 'slurm'
   sshOverrides?: { user?: string; port?: number; identityFile?: string }
@@ -1002,7 +1014,9 @@ export type ComputeHostAgentView = {
 export type SaveComputeHostRequest = {
   providerId?: string
   sshAlias?: string
+  address?: string
   displayName?: string
+  username?: string
   user?: string
   port?: number
   identityFile?: string
@@ -1029,6 +1043,26 @@ export type ComputeHostRemovalResult = {
   removed: boolean
   blockedByJobs: boolean
   blockingJobs?: Array<Record<string, unknown>>
+}
+
+export type ComputeHostPasswordHandoffStatus = {
+  handoffId: string
+  action: 'create' | 'reset' | 'change'
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  operationId: string
+  providerId?: string
+  sshAlias?: string
+  displayName?: string
+  username?: string
+  port?: number
+  identityFile?: string
+  executionMode?: 'direct_ssh' | 'slurm'
+  authenticationMode?: 'ssh_config' | 'password'
+  expectedRevision?: number
+  resultRevision?: number
+  errorCode?: string
+  createdAt: number
+  updatedAt: number
 }
 
 /** Service-owned Literature records; the schema follows the running service version. */
@@ -1153,6 +1187,19 @@ export class OpenScienceClient {
   ): Promise<ComputeHostAgentView>
   testComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostTestResult>
   removeComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostRemovalResult>
+  setComputeHostPassword(
+    request: Record<string, unknown>,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
+  getComputeHostPasswordHandoff(
+    handoffId: string,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
+  submitComputeHostPassword(
+    handoffId: string,
+    password?: string,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
   listConnectors(options?: RequestOptions): Promise<ConnectorsSnapshot>
   getConnector(
     id: string,

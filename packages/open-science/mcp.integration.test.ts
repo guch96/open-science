@@ -517,6 +517,22 @@ async function resourceAgents(
   }
 }
 
+it('reuses a healthy service through CLI start_service without a caller signal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'osci-cli-start-signal-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const blockedInstallation = join(root, 'blocked-installation-state')
+  await writeFile(blockedInstallation, '')
+  const agent = await resourceAgents(
+    (_request, response) => {
+      response.writeHead(404).end()
+    },
+    [],
+    { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: blockedInstallation }
+  )
+  const result = await agent.cli('start_service')
+  expect(result).toMatchObject({ result: { status: 'running', profile: agent.profile } })
+})
+
 it('exposes model connection candidates and handoff recovery through CLI and MCP', async () => {
   const providerOptions = {
     framework: 'open-science-agent',
@@ -594,6 +610,130 @@ it('exposes model connection candidates and handoff recovery through CLI and MCP
   expect(JSON.stringify(cancelled)).not.toContain('provider-secret')
 })
 
+it('connects a first Codex subscription handoff across real CLI and stdio MCP', async () => {
+  let saved = false
+  let active = false
+  const agent = await resourceAgents(
+    async (request, response) => {
+      if (request.url !== '/api/v1/bootstrap') {
+        response.writeHead(404).end()
+        return
+      }
+      let text = ''
+      for await (const chunk of request) text += chunk
+      const input = JSON.parse(text)
+      expect(input).not.toHaveProperty('token')
+      expect(input).not.toHaveProperty('authPath')
+      let result
+      if (input.action === 'provider-import-subscription') {
+        expect(input).toEqual({
+          action: 'provider-import-subscription',
+          framework: 'codex',
+          model: 'gpt-6.1-terra'
+        })
+        saved = true
+        result = {
+          ok: true,
+          providerSetup: {
+            providerId: 'builtin-codex-subscription',
+            framework: 'codex',
+            model: input.model,
+            saved: true,
+            validation: 'passed',
+            active: false
+          }
+        }
+      } else if (input.action === 'provider-activate') {
+        expect(input.expectedActiveProviderId).toBeNull()
+        expect(input.expectedActiveModel).toBeNull()
+        active = true
+        result = {
+          ok: true,
+          providerSetup: {
+            providerId: 'builtin-codex-subscription',
+            framework: 'codex',
+            model: input.model,
+            saved: true,
+            validation: 'passed',
+            active: true
+          }
+        }
+      } else {
+        expect(input.action).toBe('provider-options')
+        result = {
+          ok: true,
+          providerOptions: {
+            framework: 'codex',
+            selectedFramework: active ? 'codex' : null,
+            active: {
+              providerId: active ? 'builtin-codex-subscription' : null,
+              model: active ? 'gpt-6.1-terra' : null
+            },
+            providers: saved
+              ? [
+                  {
+                    id: 'builtin-codex-subscription',
+                    name: 'Codex subscription',
+                    type: 'codex-shared',
+                    authentication: 'user-sign-in',
+                    models: [
+                      {
+                        id: 'gpt-6.1-terra',
+                        compatible: true,
+                        apiEndpoints: ['responses'],
+                        credentialRequired: false
+                      }
+                    ],
+                    lastValidated: { model: 'gpt-6.1-terra', protocol: 'responses' }
+                  }
+                ]
+              : [],
+            official: [],
+            customProtocols: [],
+            credentialRefs: []
+          }
+        }
+      }
+      response.end(JSON.stringify({ data: result }))
+    },
+    ['provider-setup']
+  )
+  const started = await agent.cli('begin_model_connection_handoff', {
+    framework: 'codex',
+    method: 'reuse_agent_subscription',
+    model: 'gpt-6.1-terra'
+  })
+  const handoffId = started.result.handoffId
+  expect(started.result).toMatchObject({
+    status: 'requested',
+    providerId: 'builtin-codex-subscription'
+  })
+  const imported = await agent.mcp('import_agent_subscription', { handoffId })
+  expect(imported.isError).not.toBe(true)
+  expect(imported.structuredContent).toMatchObject({
+    result: {
+      status: 'user_action_required',
+      observed: { validated: true, active: false }
+    }
+  })
+  await agent.cli('activate_provider', {
+    framework: 'codex',
+    providerId: 'builtin-codex-subscription',
+    model: 'gpt-6.1-terra',
+    expectedActiveProviderId: null,
+    expectedActiveModel: null
+  })
+  const completed = await agent.mcp('get_model_connection_handoff', { handoffId })
+  expect(completed.structuredContent).toMatchObject({
+    result: {
+      status: 'completed',
+      handoffId,
+      providerId: 'builtin-codex-subscription',
+      model: 'gpt-6.1-terra'
+    }
+  })
+})
+
 it('routes both Notebook Run lookup forms through the CLI', async () => {
   const durable = { requestId: 'notebook-request', status: 'running' }
   const historical = { runId: 'notebook-run', status: 'completed', script: '1 + 1' }
@@ -627,7 +767,14 @@ it('routes both Notebook Run lookup forms through the CLI', async () => {
 
 it('routes Compute Host setup capabilities through CLI and MCP', async () => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
-  const host = { providerId: 'ssh:cluster', displayName: 'Cluster', sshAlias: 'cluster' }
+  const host = {
+    providerId: 'ssh:cluster',
+    displayName: 'Cluster',
+    sshAlias: 'cluster',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 2222
+  }
   const agent = await resourceAgents(
     async (request, response) => {
       const url = new URL(request.url!, 'http://localhost')
@@ -681,6 +828,19 @@ it('routes Compute Host setup capabilities through CLI and MCP', async () => {
     expect(mcp.isError).not.toBe(true)
     expect(mcp.structuredContent).toEqual(cliResult)
   }
+  expect(await agent.mcp('list_compute_hosts', {})).toMatchObject({
+    structuredContent: {
+      result: {
+        hosts: [
+          expect.objectContaining({
+            address: 'compute.example.org',
+            username: 'ubuntu',
+            port: 2222
+          })
+        ]
+      }
+    }
+  })
   expect(calls).toEqual(
     expect.arrayContaining([
       { method: 'GET', path: '/api/v1/compute/hosts' },

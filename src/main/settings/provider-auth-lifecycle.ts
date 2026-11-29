@@ -258,7 +258,8 @@ class ProviderAuthLifecycleOwner {
   async prepareCodexProviderUpsert(
     request: UpsertProviderRequest,
     existing: StoredProvider | undefined,
-    onAuthenticationReimported: () => void
+    onAuthenticationReimported: () => void,
+    subscriptionOnly = false
   ): Promise<void> {
     if (isCodexSubscriptionProvider(request.type)) this.codexIsolatedLoginGeneration += 1
     const reimport = request.type === 'codex-shared' && request.reimportCodexAuthentication === true
@@ -266,7 +267,8 @@ class ProviderAuthLifecycleOwner {
       await this.codexAuth.cancelLogin()
       await importCodexAuthentication(
         this.options.userCodexDir,
-        codexSubscriptionStorageDir(this.options.storageRoot)
+        codexSubscriptionStorageDir(this.options.storageRoot),
+        subscriptionOnly
       )
       this.revokeCodexHarnessCredentials()
       if (reimport) onAuthenticationReimported()
@@ -638,7 +640,8 @@ class ProviderAuthLifecycleOwner {
   async validateProviderAuth(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storedProvider?: StoredProvider
+    storedProvider?: StoredProvider,
+    subscriptionOnly = false
   ): Promise<ValidateProviderResult | undefined> {
     if (isCodexSubscriptionProvider(provider.type)) {
       if (settings.agentFrameworkId === 'open-science-agent') {
@@ -679,7 +682,7 @@ class ProviderAuthLifecycleOwner {
       )
     }
     if (provider.type === 'claude-shared') {
-      return this.validateClaudeSharedProvider(provider, settings, storedProvider)
+      return this.validateClaudeSharedProvider(provider, settings, storedProvider, subscriptionOnly)
     }
     if (provider.type === 'claude-isolated') return this.getClaudeIsolatedStatus()
     return undefined
@@ -755,13 +758,15 @@ class ProviderAuthLifecycleOwner {
   private async validateClaudeSharedProvider(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storedProvider?: StoredProvider
+    storedProvider?: StoredProvider,
+    subscriptionOnly = false
   ): Promise<ValidateProviderResult> {
     if (storedProvider?.disconnectedAt !== undefined) {
       return { ok: false, category: 'auth', message: CLAUDE_SHARED_DISCONNECTED_MESSAGE }
     }
 
     const status = await this.claudeSharedAuth.getStatus()
+    if (subscriptionOnly && status.subscription !== true) return { ok: false, category: 'auth' }
     this.claudeSharedAuthStatusCache = {
       authenticated: status.authenticated,
       checkedAt: Date.now()

@@ -195,9 +195,7 @@ type WebServerOptions = {
     | 'listProjects'
     | 'createProject'
     | 'updateProject'
-    | 'updateProjectArchive'
     | 'listSessions'
-    | 'updateSessionArchive'
     | 'getSession'
     | 'startRun'
     | 'getRun'
@@ -269,6 +267,11 @@ type WebServerOptions = {
         | 'saveComputeHost'
         | 'testComputeHost'
         | 'removeComputeHost'
+        | 'setComputeHostPassword'
+        | 'submitComputeHostPassword'
+        | 'getComputeHostPasswordHandoff'
+        | 'updateProjectArchive'
+        | 'updateSessionArchive'
       >
     >
   waitUntilTasksReady?: () => Promise<void>
@@ -1231,6 +1234,60 @@ const handleTaskApiRequest = async (
             requestBodyClientId
           )
           reply(200, { data: await tasks.saveComputeHost(body) })
+          return true
+        }
+      }
+      const computePasswordHandoffMatch = url.pathname.match(
+        /^\/api\/v1\/compute\/hosts\/password-handoff(?:\/([^/]+)(\/password)?)?$/
+      )
+      if (computePasswordHandoffMatch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Compute Host management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const handoffId = computePasswordHandoffMatch[1]
+          ? decodeURIComponent(computePasswordHandoffMatch[1])
+          : undefined
+        const submittingPassword = computePasswordHandoffMatch[2] === '/password'
+        if (handoffId && request.method === 'GET' && tasks.getComputeHostPasswordHandoff) {
+          reply(200, { data: await tasks.getComputeHostPasswordHandoff({ handoffId }) })
+          return true
+        }
+        if (
+          handoffId &&
+          submittingPassword &&
+          request.method === 'POST' &&
+          url.pathname.endsWith('/password') &&
+          tasks.submitComputeHostPassword
+        ) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, {
+            data: await tasks.submitComputeHostPassword({
+              ...(body as Record<string, unknown>),
+              handoffId
+            })
+          })
+          return true
+        }
+        if (!handoffId && request.method === 'POST' && tasks.setComputeHostPassword) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, { data: await tasks.setComputeHostPassword(body) })
           return true
         }
       }

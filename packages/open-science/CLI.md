@@ -506,6 +506,37 @@ Cancel keeps the service running. The switch preserves supported configuration a
 unsupported credential/profile settings before stopping. It does not upgrade standalone files.
 Installation recovery may require the original installer when file integrity cannot be verified.
 
+## Reuse a local Agent subscription through MCP
+
+On a fresh Profile, `reuse_agent_subscription` does not require a previously saved Provider.
+First call `list_model_connection_options` for `codex`, `claude-code`, or `codebuddy` and ask
+which exact model the user wants. Codex and Claude Code use their fixed local subscription
+target; CodeBuddy requires the user to choose the China or International `providerId` from
+`targets`. Targets are setup choices, not evidence of a validated login. API vendor IDs such
+as `openai` are not saved subscription Provider IDs.
+
+After the user explicitly authorizes reuse of their local sign-in, call
+`begin_model_connection_handoff` with `method: "reuse_agent_subscription"`, the framework,
+and exact model (plus the selected CodeBuddy target). Pass the returned `handoffId` to
+`import_agent_subscription`. Core MCP and `open-science tools call import_agent_subscription
+--json` share this capability. Neither accepts a password, token, auth-file path, or account
+contents. The service reuses the existing authentication owner and probes the exact model;
+an API/gateway login or WorkBuddy Desktop profile is not subscription evidence.
+
+A saved and validated Provider is not automatically activated. Follow the returned
+`activate_provider` action only when the user requests that selection, using the observed
+active Provider/model for conflict checking. Query `get_model_connection_handoff` afterward;
+only `completed` confirms the same target is validated and active. Cancelling or expiry
+prevents a later import through that handoff; cancellation does not log out the native CLI.
+
+Missing runtime or local subscription login returns a setup action for the same Profile.
+The user can install the selected runtime or complete its supported sign-in flow; do not
+silently use an API provider, change CodeBuddy sites, or replace an isolated account.
+
+OpenCode Go continues to use the existing official API-key Provider workflow. This version
+does not import native OpenCode or Pi OAuth state; subscription reuse discovery reports
+that boundary instead of creating an unfinishable handoff.
+
 ## Codex subscription sign-in
 
 Sign the Open-Science Codex profile in from a terminal without opening Settings:
@@ -1226,6 +1257,23 @@ New Sessions accept provider/model selection; resumed Sessions use `session conf
 The help listing still includes `cli install`, but the Node host cannot perform this desktop-only
 operation. Use Settings in the desktop application to install a desktop launcher.
 
+### SSH Compute Host administration
+
+Core MCP and the CLI share the Desktop Compute Host data source. Use `--host-port` for the remote
+SSH port; `--port` remains the local Open-Science service port.
+
+```bash
+open-science compute host list --json
+open-science compute host add --address 122.51.204.160 --user ubuntu --host-port 22 --json
+open-science compute host test --provider-id <provider-id> --json
+open-science compute host remove --provider-id <provider-id> --json
+```
+
+Password creation and rotation are only available through the hidden local handoff returned by
+`set_compute_host_password`. Run the returned `open-science compute host set-password
+--handoff-id <handoff-id>` command in a TTY, then query the handoff status. Passwords are never
+accepted as CLI flags or MCP fields.
+
 ## Connector management
 
 Connector commands use the running backend and the same saved Settings as the desktop and web UI.
@@ -1402,88 +1450,91 @@ To switch a branch, call `list_session_branches` first and pass its `activeFrame
 and `expectedRevision`. The operation only changes a writable idle Session; imported read-only
 Sessions, active work, stale revisions, and changed selections are rejected without a write.
 
-| Tool                                    | Purpose                                                      |
-| --------------------------------------- | ------------------------------------------------------------ |
-| `get_service_status`                    | Read the selected Profile service without waking it          |
-| `start_service`                         | Explicitly start or reuse the selected Profile service       |
-| `stop_service`                          | Stop the selected Profile after relaying normal/force choice |
-| `doctor`                                | Check Agent and Python/R Notebook readiness                  |
-| `list_runtimes`                         | List available and detected Agent runtimes                   |
-| `select_runtime`, `prepare_runtime`     | Select or prepare an explicitly chosen runtime               |
-| `list_providers`                        | Inspect compatible Providers and their models                |
-| `list_model_connection_options`         | List verified non-secret model connection methods            |
-| `begin_model_connection_handoff`        | Start a Profile-bound user model connection handoff          |
-| `get_model_connection_handoff`          | Recheck a model handoff by its ID                            |
-| `cancel_model_connection_handoff`       | Cancel a pending model connection handoff                    |
-| `save_api_provider`                     | Validate and save an API Provider connection                 |
-| `activate_provider`                     | Select a saved API Provider and model                        |
-| `configure_provider`, `open_setup`      | Set up the keyless provider or open same-profile Web         |
-| `list_compute_hosts`                    | List paged non-secret SSH Compute Host profiles and probes   |
-| `save_compute_host`                     | Create or update a host from an SSH alias and overrides      |
-| `test_compute_host`                     | Probe one host through the local authentication service      |
-| `remove_compute_host`                   | Remove an unused host or report blocking jobs                |
-| `prepare_notebook_environment`          | Start installation of the selected managed environment       |
-| `get_notebook_environment_operation`    | Read original setup or repair progress by ID                 |
-| `cancel_notebook_environment_operation` | Request cancellation of the exact operation                  |
-| `repair_notebook_environment`           | Request a repair of the selected managed default             |
-| `list_notebook_runtimes`                | List interpreter IDs, sources, and readiness by language     |
-| `register_notebook_interpreter`         | Probe an existing interpreter selected by the user           |
-| `enable_notebook_runtime`               | Enable a specific runnable interpreter                       |
-| `execute_notebook`                      | Execute Python/R code with a durable request ID              |
-| `get_notebook_run`                      | Read an exact Notebook execution by request ID               |
-| `list_projects`                         | List projects and IDs                                        |
-| `update_project_archive`                | Archive or restore a Project with `archiveRevision`          |
-| `create_project`                        | Create a persistent project                                  |
-| `update_project`                        | Update project metadata and Agent Context                    |
-| `get_project_session_defaults`          | Read defaults for new Sessions and the Project revision      |
-| `update_project_session_defaults`       | Update defaults for new Sessions                             |
-| `list_sessions`                         | List sessions, optionally by project                         |
-| `update_session_archive`                | Archive or restore a Session with `revision`                 |
-| `get_session`                           | Read Session status and import or Fork provenance            |
-| `list_project_files`                    | List Project uploads and published Artifacts                 |
-| `read_project_file`                     | Read a bounded range of one exact file Version               |
-| `list_session_branches`                 | List Frame and Message Branch selections for a Session       |
-| `list_session_history`                  | Read a bounded page of one Message Branch history            |
-| `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch            |
-| `get_notebook_run`                      | Read capped code/text and deferred output references         |
-| `switch_session_branch`                 | Persistently select a branch in a writable Session           |
-| `get_session_configuration`             | Read session configuration and revision                      |
-| `update_session_configuration`          | Update settings with `expectedRevision`                      |
-| `start_run`                             | Submit research under a caller-supplied request ID           |
-| `get_submission`                        | Read the original durable receipt                            |
-| `wait_submission`                       | Wait until the original receipt leaves `pending`             |
-| `get_run`                               | Read progress, output and attention state                    |
-| `wait_run`                              | Wait until a Run finishes or needs attention                 |
-| `cancel_run`                            | Explicitly cancel a run without undoing previous effects     |
-| `get_plan`                              | Read the plan and its version/revision                       |
-| `respond_plan`                          | Approve/reject a reviewed version or request changes         |
-| `list_interactions`                     | Find pending decisions in a Run or Project and Session       |
-| `get_interaction`                       | Read a scoped decision, Plan or continuation receipt         |
-| `respond_permission`                    | Relay or decide one scoped permission or Notebook review     |
-| `answer_question`                       | Answer AskUser using user input or known context             |
-| `set_run_interaction_mode`              | Add or withdraw routine delegation for one task              |
-| `continue_notebook`                     | Relay a user's decision to continue a specific stop          |
-| `list_artifacts`                        | List published Artifact versions and download IDs            |
-| `download_artifact`                     | Deliver one listed version to a new local file               |
-| `get_delivery_status`                   | Check report and result table delivery for one Run           |
-| `export_session`                        | Export one Session to a local `.science` file                |
-| `respond_export_review`                 | Relay a user's decision about a specific sensitive export    |
-| `check_session_import`                  | Check automatic import readiness                             |
-| `import_session`                        | Import a local `.science` file as a read-only Session        |
-| `fork_session`                          | Create a writable copy after the user agrees                 |
-| `get_package_operation`                 | Check the outcome of a specific package operation            |
-| `search_literature`                     | Search or browse Literature library records                  |
-| `get_literature_item`                   | Read one Literature record                                   |
-| `list_citation_styles`                  | List citation styles available for formatting                |
-| `format_references`                     | Format records as citations with BibTeX/RIS exports          |
-| `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it      |
-| `import_literature`                     | Preview, then commit a BibTeX/RIS/NBIB or item import        |
-| `create_literature_item`                | Add one record from a DOI/PMID/PMCID/arXiv identifier        |
-| `update_project_literature`             | Link or unlink records and a project                         |
-| `create_literature_collection`          | Create a collection                                          |
-| `update_collection_items`               | Add or remove records in a collection                        |
-| `set_reading_status`                    | Set unread, reading, or read                                 |
-| `set_literature_lifecycle`              | Move records to the trash or restore them                    |
+| Tool                                    | Purpose                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------- |
+| `get_service_status`                    | Read the selected Profile service without waking it                        |
+| `start_service`                         | Explicitly start or reuse the selected Profile service                     |
+| `stop_service`                          | Stop the selected Profile after relaying normal/force choice               |
+| `doctor`                                | Check Agent and Python/R Notebook readiness                                |
+| `list_runtimes`                         | List available and detected Agent runtimes                                 |
+| `select_runtime`, `prepare_runtime`     | Select or prepare an explicitly chosen runtime                             |
+| `list_providers`                        | Inspect compatible Providers and their models                              |
+| `list_model_connection_options`         | List verified non-secret model connection methods                          |
+| `begin_model_connection_handoff`        | Start a Profile-bound user model connection handoff                        |
+| `import_agent_subscription`             | Reuse an explicitly chosen local Agent subscription and validate the model |
+| `get_model_connection_handoff`          | Recheck a model handoff by its ID                                          |
+| `cancel_model_connection_handoff`       | Cancel a pending model connection handoff                                  |
+| `save_api_provider`                     | Validate and save an API Provider connection                               |
+| `activate_provider`                     | Select a saved API Provider and model                                      |
+| `configure_provider`, `open_setup`      | Set up the keyless provider or open same-profile Web                       |
+| `list_compute_hosts`                    | List paged non-secret SSH Compute Host profiles and probes                 |
+| `save_compute_host`                     | Create or update a host from an SSH alias and overrides                    |
+| `set_compute_host_password`             | Create a hidden local password handoff without a password field            |
+| `get_compute_host_password_handoff`     | Read a password handoff status without exposing its secret                 |
+| `test_compute_host`                     | Probe one host through the local authentication service                    |
+| `remove_compute_host`                   | Remove an unused host or report blocking jobs                              |
+| `prepare_notebook_environment`          | Start installation of the selected managed environment                     |
+| `get_notebook_environment_operation`    | Read original setup or repair progress by ID                               |
+| `cancel_notebook_environment_operation` | Request cancellation of the exact operation                                |
+| `repair_notebook_environment`           | Request a repair of the selected managed default                           |
+| `list_notebook_runtimes`                | List interpreter IDs, sources, and readiness by language                   |
+| `register_notebook_interpreter`         | Probe an existing interpreter selected by the user                         |
+| `enable_notebook_runtime`               | Enable a specific runnable interpreter                                     |
+| `execute_notebook`                      | Execute Python/R code with a durable request ID                            |
+| `get_notebook_run`                      | Read an exact Notebook execution by request ID                             |
+| `list_projects`                         | List projects and IDs                                                      |
+| `update_project_archive`                | Archive or restore a Project with `archiveRevision`                        |
+| `create_project`                        | Create a persistent project                                                |
+| `update_project`                        | Update project metadata and Agent Context                                  |
+| `get_project_session_defaults`          | Read defaults for new Sessions and the Project revision                    |
+| `update_project_session_defaults`       | Update defaults for new Sessions                                           |
+| `list_sessions`                         | List sessions, optionally by project                                       |
+| `update_session_archive`                | Archive or restore a Session with `revision`                               |
+| `get_session`                           | Read Session status and import or Fork provenance                          |
+| `list_project_files`                    | List Project uploads and published Artifacts                               |
+| `read_project_file`                     | Read a bounded range of one exact file Version                             |
+| `list_session_branches`                 | List Frame and Message Branch selections for a Session                     |
+| `list_session_history`                  | Read a bounded page of one Message Branch history                          |
+| `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch                          |
+| `get_notebook_run`                      | Read capped code/text and deferred output references                       |
+| `switch_session_branch`                 | Persistently select a branch in a writable Session                         |
+| `get_session_configuration`             | Read session configuration and revision                                    |
+| `update_session_configuration`          | Update settings with `expectedRevision`                                    |
+| `start_run`                             | Submit research under a caller-supplied request ID                         |
+| `get_submission`                        | Read the original durable receipt                                          |
+| `wait_submission`                       | Wait until the original receipt leaves `pending`                           |
+| `get_run`                               | Read progress, output and attention state                                  |
+| `wait_run`                              | Wait until a Run finishes or needs attention                               |
+| `cancel_run`                            | Explicitly cancel a run without undoing previous effects                   |
+| `get_plan`                              | Read the plan and its version/revision                                     |
+| `respond_plan`                          | Approve/reject a reviewed version or request changes                       |
+| `list_interactions`                     | Find pending decisions in a Run or Project and Session                     |
+| `get_interaction`                       | Read a scoped decision, Plan or continuation receipt                       |
+| `respond_permission`                    | Relay or decide one scoped permission or Notebook review                   |
+| `answer_question`                       | Answer AskUser using user input or known context                           |
+| `set_run_interaction_mode`              | Add or withdraw routine delegation for one task                            |
+| `continue_notebook`                     | Relay a user's decision to continue a specific stop                        |
+| `list_artifacts`                        | List published Artifact versions and download IDs                          |
+| `download_artifact`                     | Deliver one listed version to a new local file                             |
+| `get_delivery_status`                   | Check report and result table delivery for one Run                         |
+| `export_session`                        | Export one Session to a local `.science` file                              |
+| `respond_export_review`                 | Relay a user's decision about a specific sensitive export                  |
+| `check_session_import`                  | Check automatic import readiness                                           |
+| `import_session`                        | Import a local `.science` file as a read-only Session                      |
+| `fork_session`                          | Create a writable copy after the user agrees                               |
+| `get_package_operation`                 | Check the outcome of a specific package operation                          |
+| `search_literature`                     | Search or browse Literature library records                                |
+| `get_literature_item`                   | Read one Literature record                                                 |
+| `list_citation_styles`                  | List citation styles available for formatting                              |
+| `format_references`                     | Format records as citations with BibTeX/RIS exports                        |
+| `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it                    |
+| `import_literature`                     | Preview, then commit a BibTeX/RIS/NBIB or item import                      |
+| `create_literature_item`                | Add one record from a DOI/PMID/PMCID/arXiv identifier                      |
+| `update_project_literature`             | Link or unlink records and a project                                       |
+| `create_literature_collection`          | Create a collection                                                        |
+| `update_collection_items`               | Add or remove records in a collection                                      |
+| `set_reading_status`                    | Set unread, reading, or read                                               |
+| `set_literature_lifecycle`              | Move records to the trash or restore them                                  |
 
 `list_projects` and `list_sessions` hide archived objects by default. Pass
 `{"includeArchived": true}` when locating a Project or Session to restore. Archive and restore

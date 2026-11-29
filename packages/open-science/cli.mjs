@@ -92,6 +92,7 @@ Commands:
   session export <session-id> --project <id-or-name> --output <path>
   session import <path> [--project <id-or-name> | --new-project <name>] --non-interactive
   notebook release --project <id-or-name> --session <session-id> [--confirm]
+  compute host list|add|update|set-password|test|remove|handoff
   settings agent-routing show
   settings agent-routing update [routing options]
   plan show <session-id>
@@ -115,6 +116,7 @@ Commands:
 
 Options:
   --port <port>          Web service port (default: 44100)
+  --host-port <port>     SSH Compute Host port (default: 22)
   --password-store <name>  Linux OS vault (gnome-libsecret, kwallet5, kwallet6)
   --config-root <path>   Config directory override
   --profile <path>       Alias for --config-root (portable CLI profile)
@@ -229,7 +231,17 @@ const VALUE_OPTIONS = {
   '--duplicates': 'duplicates',
   '--collection': 'collection',
   '--parent': 'parent',
-  '--group': 'mcpGroup'
+  '--group': 'mcpGroup',
+  '--address': 'address',
+  '--display-name': 'displayName',
+  '--host-port': 'hostPort',
+  '--ssh-alias': 'sshAlias',
+  '--provider-id': 'providerId',
+  '--user': 'user',
+  '--identity-file': 'identityFile',
+  '--execution-mode': 'executionMode',
+  '--operation-id': 'operationId',
+  '--handoff-id': 'handoffId'
 }
 
 const TASK_COMMANDS = new Set([
@@ -248,7 +260,8 @@ const TASK_COMMANDS = new Set([
   'runtime',
   'provider',
   'cli',
-  'notebook'
+  'notebook',
+  'compute'
 ])
 const GROUP_COMMANDS = new Set([
   'codex',
@@ -266,7 +279,8 @@ const GROUP_COMMANDS = new Set([
   'runtime',
   'provider',
   'cli',
-  'notebook'
+  'notebook',
+  'compute'
 ])
 // Project create, update, and session-defaults intentionally remain unbounded because their
 // positional Project names may contain multiple unquoted words.
@@ -315,6 +329,7 @@ const POSITIONAL_LIMITS = new Map([
   ['session fork', 1],
   ['session import', 1],
   ['notebook release', 0],
+  ['compute host', 1],
   ['settings agent-routing', 1],
   ['plan show', 1],
   ['plan approve', 1],
@@ -501,6 +516,10 @@ export const parseCliArgs = (argv) => {
   if (options.help) return parsed
   if (options.port !== undefined) {
     options.port = parsePortOption(options.port)
+  }
+  if (options.hostPort !== undefined) {
+    options.hostPort = parsePortOption(options.hostPort)
+    if (options.hostPort === 0) throw new CliUsageError('Invalid host port: 0')
   }
   if (options.permissionPrompts !== undefined && options.permissionPrompts !== 'none') {
     throw new CliUsageError('--permission-prompts must be none.')
@@ -1693,18 +1712,22 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     ])
   )
   const startService = async (signal) => {
+    const launchDeps = {
+      ...DEFAULT_DEPS,
+      log: () => {},
+      sleep: (ms) => delay(ms, undefined, { signal }),
+      fetch: (url, init) =>
+        fetch(url, {
+          ...init,
+          signal:
+            signal && init?.signal
+              ? AbortSignal.any([signal, init.signal])
+              : (signal ?? init?.signal)
+        })
+    }
     const { state } = await startCommand(
       { configRoot: options.configRoot, open: false, port: 0, signal },
-      {
-        ...DEFAULT_DEPS,
-        log: () => {},
-        sleep: (ms) => delay(ms, undefined, { signal }),
-        fetch: (url, init) =>
-          fetch(url, {
-            ...init,
-            signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
-          })
-      }
+      launchDeps
     )
     return { configRoot: state.configRoot, state, started: true }
   }
@@ -1795,6 +1818,27 @@ const readProviderKey = (target) =>
     )
   })
 
+const readComputePassword = (target) =>
+  new Promise((resolve) => {
+    const output = new Writable({ write: (_chunk, _encoding, done) => done() })
+    const prompt = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 })
+    let password
+    prompt.once('close', () => {
+      process.stderr.write('\n')
+      resolve(password)
+    })
+    prompt.once('SIGINT', () => prompt.close())
+    prompt.once('line', (line) => {
+      password = line
+      prompt.close()
+    })
+    process.stderr.write(
+      `Profile: ${JSON.stringify(target.profile)}\n` +
+        `Compute Host: ${JSON.stringify(target.providerId ?? target.sshAlias ?? target.address)}\n` +
+        'Enter SSH password (input hidden): '
+    )
+  })
+
 export const runTaskCommand = async (parsed, dependencies = {}) => {
   const deps = { ...TASK_DEPS, ...dependencies }
   const { command, subcommand, positionals = [], options } = parsed
@@ -1831,6 +1875,72 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
       signal,
       connect: async () => client
     })
+  }
+
+  if (command === 'compute' && subcommand === 'host') {
+    const action = positionals[0] ?? 'list'
+    if (action === 'list') {
+      outputValue(await call('list_compute_hosts', {}), options, deps)
+      return
+    }
+    if (action === 'test' || action === 'remove') {
+      if (!options.providerId) throw new CliUsageError('--provider-id is required.')
+      outputValue(
+        await call(action === 'test' ? 'test_compute_host' : 'remove_compute_host', {
+          providerId: options.providerId
+        }),
+        options,
+        deps
+      )
+      return
+    }
+    if (action === 'set-password') {
+      if (!options.handoffId) throw new CliUsageError('--handoff-id is required.')
+      if (!deps.stdinIsTTY || !process.stderr.isTTY)
+        throw new CliUsageError(
+          'Run compute host set-password in an interactive terminal so the password can be entered without echo.'
+        )
+      const handoff = await client.getComputeHostPasswordHandoff(options.handoffId)
+      if (handoff.status === 'completed' || handoff.status === 'failed') {
+        outputValue(handoff, options, deps)
+        return
+      }
+      const passwordRequired =
+        handoff.action !== 'change' || handoff.authenticationMode === 'password'
+      const password = passwordRequired
+        ? await readComputePassword({
+            profile: client.configRoot ?? options.configRoot,
+            providerId: handoff.providerId ?? handoff.sshAlias
+          })
+        : undefined
+      if (passwordRequired && !password) throw new CliUsageError('SSH password cannot be empty.')
+      outputValue(
+        await client.submitComputeHostPassword(options.handoffId, password),
+        options,
+        deps
+      )
+      return
+    }
+    if (action === 'handoff') {
+      throw new CliUsageError(
+        'Use tools call set_compute_host_password --json to create a hidden password handoff.'
+      )
+    }
+    if (action === 'add' || action === 'update') {
+      const request = {
+        ...(options.providerId === undefined ? {} : { providerId: options.providerId }),
+        ...(options.sshAlias === undefined ? {} : { sshAlias: options.sshAlias }),
+        ...(options.address === undefined ? {} : { address: options.address }),
+        ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
+        ...(options.user === undefined ? {} : { user: options.user }),
+        ...(options.identityFile === undefined ? {} : { identityFile: options.identityFile }),
+        ...(options.hostPort === undefined ? {} : { port: options.hostPort }),
+        ...(options.executionMode === undefined ? {} : { executionMode: options.executionMode })
+      }
+      outputValue(await call('save_compute_host', request), options, deps)
+      return
+    }
+    throw new CliUsageError('Use compute host list, add, update, set-password, test, or remove.')
   }
 
   if (command === 'runtime' && subcommand === 'list') {
@@ -2822,18 +2932,22 @@ export const runCli = async (argv = process.argv.slice(2)) => {
       startService: async (signal) => {
         // Let the kernel bind a free loopback port for a new MCP service. Reuse still uses the
         // authenticated profile's existing endpoint. stdout is reserved for MCP messages.
+        const launchDeps = {
+          ...DEFAULT_DEPS,
+          log: () => {},
+          sleep: (ms) => delay(ms, undefined, { signal }),
+          fetch: (url, init) =>
+            fetch(url, {
+              ...init,
+              signal:
+                signal && init?.signal
+                  ? AbortSignal.any([signal, init.signal])
+                  : (signal ?? init?.signal)
+            })
+        }
         const { state } = await startCommand(
           { configRoot: options.configRoot, open: false, port: 0, signal },
-          {
-            ...DEFAULT_DEPS,
-            log: () => {},
-            sleep: (ms) => delay(ms, undefined, { signal }),
-            fetch: (url, init) =>
-              fetch(url, {
-                ...init,
-                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
-              })
-          }
+          launchDeps
         )
         return { configRoot: state.configRoot, state, started: true }
       },

@@ -151,7 +151,9 @@ it('switches a writable branch through the CLI and Research stdio MCP', async ()
   await fixture.connect('core')
   const research = await fixture.connect('research')
   const branches = await fixture.callCli('list_session_branches', scope)
-  const target = branches.items.find(({ branchId }) => branchId === 'revised-branch')
+  const target = (branches.items as Array<{ branchId: string }>).find(
+    ({ branchId }) => branchId === 'revised-branch'
+  )
   if (!target) throw new Error('Missing revised branch fixture.')
 
   const switched = await fixture.callCli('switch_session_branch', {

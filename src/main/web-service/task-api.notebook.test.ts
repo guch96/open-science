@@ -54,6 +54,16 @@ const receipt: NotebookBackgroundRunReceipt = {
   submissionIdentity: 'notebook-request-1'
 }
 
+const { readEffectiveConfigMock, resolveSshBinaryMock } = vi.hoisted(() => ({
+  readEffectiveConfigMock: vi.fn(async () => ({})),
+  resolveSshBinaryMock: vi.fn(() => 'ssh')
+}))
+
+vi.mock('@aipoch/compute/node', () => ({
+  readEffectiveConfig: readEffectiveConfigMock,
+  resolveSshBinary: resolveSshBinaryMock
+}))
+
 describe('HeadlessTaskApi Notebook execution', () => {
   it('binds a direct execution to the writable active branch and durable request ID', async () => {
     const current = session()
@@ -231,6 +241,9 @@ describe('HeadlessTaskApi Compute Host management', () => {
     await expect(
       api.runWithCallerContext(caller, () => api.saveComputeHost({ sshAlias: 'cluster' }))
     ).resolves.toEqual(expect.objectContaining({ providerId: host.providerId }))
+    expect(compute.save).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: host.providerId, sshAlias: 'cluster' })
+    )
     await expect(
       api.runWithCallerContext(caller, () => api.testComputeHost({ providerId: host.providerId }))
     ).resolves.toMatchObject({ providerId: host.providerId, probe: { ok: true } })
@@ -243,6 +256,63 @@ describe('HeadlessTaskApi Compute Host management', () => {
       blockingJobs: [expect.objectContaining({ jobId: 'job-1' })]
     })
     expect(compute.delete).not.toHaveBeenCalled()
+  })
+
+  it('projects an SSH alias effective address, account and port without config secrets', async () => {
+    readEffectiveConfigMock.mockResolvedValueOnce({
+      hostname: 'compute.example.org',
+      user: 'ubuntu',
+      port: '2222',
+      identityfile: '/private/ssh/id_ed25519'
+    })
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host]),
+        save: vi.fn(async () => host),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+
+    const result = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () => api.listComputeHosts()
+    )
+
+    expect(result.hosts[0]).toMatchObject({
+      address: 'compute.example.org',
+      username: 'ubuntu',
+      port: 2222
+    })
+    expect(JSON.stringify(result.hosts[0])).not.toContain('identityfile')
+    expect(JSON.stringify(result.hosts[0])).not.toContain('/private/ssh/id_ed25519')
+    expect(readEffectiveConfigMock).toHaveBeenCalledWith('cluster', 'ssh')
+  })
+
+  it('falls back to the alias and default port when effective SSH config is unavailable', async () => {
+    readEffectiveConfigMock.mockRejectedValueOnce(new Error('ssh config unavailable'))
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host]),
+        save: vi.fn(async () => host),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+
+    const result = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () => api.listComputeHosts()
+    )
+
+    expect(result.hosts[0]).toMatchObject({ address: 'cluster', port: 22 })
+    expect(result.hosts[0]).not.toHaveProperty('username')
   })
 
   it('paginates Compute Host listings with a stable offset cursor', async () => {
