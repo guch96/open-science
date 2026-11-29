@@ -3,7 +3,9 @@ import type {
   ListProjectFilesRequest,
   ProjectFilesPage,
   ReadProjectFileRequest,
-  ReadProjectFileResult
+  ReadProjectFileResult,
+  UploadProjectFileRequest,
+  UploadProjectFileResult
 } from '../../shared/project-files'
 
 type TaskControlPorts = {
@@ -14,6 +16,7 @@ type TaskControlPorts = {
   projectFiles?: {
     listFiles(request: ListProjectFilesRequest): Promise<ProjectFilesPage>
     readFile(request: ReadProjectFileRequest): Promise<ReadProjectFileResult>
+    uploadFile?(request: UploadProjectFileRequest): Promise<UploadProjectFileResult>
   }
   specialists: {
     resolve(reference: string): Promise<{ id: string }>

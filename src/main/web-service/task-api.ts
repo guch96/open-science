@@ -76,7 +76,10 @@ import type {
   ListProjectFilesRequest,
   ProjectFilesPage,
   ReadProjectFileRequest,
-  ReadProjectFileResult
+  ReadProjectFileResult,
+  UploadProjectFileRequest,
+  UploadProjectFileResult,
+  ProjectFileUploadOperation
 } from '../../shared/project-files'
 import type {
   ComputeHostPage,
@@ -166,6 +169,7 @@ import type {
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
 import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
+import { ProjectFileUploadJournal } from './project-file-upload-journal'
 import {
   computePasswordHandoffId,
   readComputePasswordHandoffStatus,
@@ -213,6 +217,13 @@ const projectFileReadRequest = z.strictObject({
   sourceVersionId: z.string().trim().min(1).max(512),
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
+const projectFileUploadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  sourcePath: z.string().trim().min(1).max(4096),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  fileName: z.string().trim().min(1).max(255).optional()
 })
 const computeHostSaveRequest = z
   .strictObject({
@@ -674,6 +685,7 @@ class HeadlessTaskApi {
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
+  private readonly projectFileUploads?: ProjectFileUploadJournal
   private readonly releaseContinuationTracker?: () => void
   private readonly submissionRoot?: string
 
@@ -682,6 +694,8 @@ class HeadlessTaskApi {
     dependencies: Partial<TaskApiDependencies> = {}
   ) {
     this.submissionRoot = dependencies.submissionRoot
+    if (this.submissionRoot)
+      this.projectFileUploads = new ProjectFileUploadJournal(this.submissionRoot)
     const subscribeEvents = dependencies.subscribeEvents ?? (() => () => undefined)
     // Non-Agent compatibility channels remain temporary façade adapters. Agent execution crosses a
     // direct, narrow port so Task never impersonates an Electron caller for runtime operations.
@@ -1217,6 +1231,41 @@ class HeadlessTaskApi {
     if (!parsed.success)
       throw new TaskRunnerError('invalid_request', 'Supply an exact Project file version.')
     return projectFiles.readFile(parsed.data as ReadProjectFileRequest)
+  }
+
+  async uploadProjectFile(request: unknown): Promise<UploadProjectFileResult> {
+    if (!canRelayTaskInteraction(this.currentCallerContext()))
+      throw new TaskRunnerError(
+        'task_relay_required',
+        'Project file uploads require a local CLI or MCP connection.'
+      )
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles?.uploadFile)
+      throw new TaskRunnerError('unsupported_capability', 'Project file uploads are unavailable.')
+    const parsed = projectFileUploadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, a writable sessionId, an absolute sourcePath and requestId.'
+      )
+    const value = parsed.data as UploadProjectFileRequest
+    if (!this.projectFileUploads)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Durable upload receipts are unavailable.'
+      )
+    return this.projectFileUploads.submit(value, () => projectFiles.uploadFile!(value))
+  }
+
+  async getProjectFileUpload(requestId: string): Promise<ProjectFileUploadOperation> {
+    if (!canRelayTaskInteraction(this.currentCallerContext()))
+      throw new TaskRunnerError('task_relay_required', 'Upload status requires a local connection.')
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestId))
+      throw new TaskRunnerError('invalid_request', 'Specify a valid upload requestId.')
+    const operation = await this.projectFileUploads?.get(requestId)
+    if (!operation)
+      throw new TaskRunnerError('submission_not_found', 'The upload request was not found.')
+    return operation
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {

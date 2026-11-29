@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { z } from 'zod'
-import { projectSubmissionReceipt } from './agent-setup-action.mjs'
+import {
+  authenticatedSessionUrl,
+  openBrowser,
+  projectSubmissionReceipt
+} from './agent-setup-action.mjs'
 import { OpenScienceApiError } from './index.mjs'
 
 const id = (description) => z.string().trim().min(1).describe(description)
@@ -108,6 +112,12 @@ const write = {
   idempotentHint: false,
   openWorldHint: true
 }
+const browserAction = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false
+}
 const sessionBranchWrite = {
   ...write,
   destructiveHint: false,
@@ -200,6 +210,29 @@ registerResource(
   read,
   (client, { includeArchived }, options) =>
     client.listProjects({ ...options, ...(includeArchived === true ? { includeArchived } : {}) })
+)
+registerResource(
+  'upload_project_file',
+  'research',
+  'Upload a user-authorized local file into a writable Project Session. Supply the exact absolute path and retain requestId. After a timeout or disconnect, use get_project_file_upload with the original requestId. Completed retries return the same version; unconfirmed operations must be inspected before creating a new request. The server streams bytes without executing the file or starting Notebook work.',
+  {
+    projectId,
+    sessionId,
+    sourcePath: id('Absolute local path explicitly selected by the user.').max(4096),
+    requestId,
+    fileName: z.string().trim().min(1).max(255).optional()
+  },
+  { ...write, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, ...request }, options) =>
+    client.uploadProjectFile(projectId, request, options)
+)
+registerResource(
+  'get_project_file_upload',
+  'research',
+  'Query the durable outcome of an upload using its original requestId. Pending means still running; unconfirmed means publication could not be established after a failure or restart. Inspect Project files before making a new request. This query never reads the source path or uploads again.',
+  { requestId },
+  read,
+  (client, { requestId }, options) => client.getProjectFileUpload(requestId, options)
 )
 registerResource(
   'list_project_files',
@@ -363,10 +396,31 @@ registerResource(
 registerResource(
   'get_session_url',
   'discovery',
-  'Return a local browser URL for one Project Session after validating that the Session belongs to the Project. The default URL contains no authentication token; the browser may still require the local login cookie or an explicit local login step.',
+  'Return a local browser URL for one Project Session after validating that the Session belongs to the Project. This URL has no authentication token and requires an existing local browser login cookie. If the user asks to open the page or reports Unauthorized, use open_session for authenticated local browser handoff.',
   { projectId, sessionId },
   read,
   (client, args, options) => client.getSessionUrl(args, options)
+)
+registerResource(
+  'open_session',
+  'setup',
+  'Open a specific local Project Session in the host browser after validating its Project and Session relationship. This is an explicit user action. The authentication token is used only by the local browser launch and is never returned to the Agent.',
+  { projectId, sessionId },
+  browserAction,
+  async (client, { projectId, sessionId }, options) => {
+    const url = await authenticatedSessionUrl(client, { projectId, sessionId }, options)
+    if (!(await openBrowser(url.href))) {
+      throw new OpenScienceApiError('The local browser could not be opened.', {
+        code: 'browser_unavailable'
+      })
+    }
+    return {
+      status: 'launch_requested',
+      access: 'local',
+      projectId,
+      sessionId
+    }
+  }
 )
 registerResource(
   'execute_notebook',

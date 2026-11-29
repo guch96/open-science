@@ -5,10 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { agentInputSchema, listMcpCapabilities } from './agent-adapter.mjs'
+import { openBrowser } from './agent-setup-action.mjs'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
 import { createResearchMcpServer } from './mcp.mjs'
 import { OpenScienceApiError, OpenScienceClient } from './index.mjs'
-import type { BootstrapProviderOptions } from '../../src/shared/bootstrap'
+import type { BootstrapProviderOptions } from './index'
+
+vi.mock('./agent-setup-action.mjs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  openBrowser: vi.fn(async () => true)
+}))
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -75,6 +81,153 @@ it('exposes service lifecycle tools only through Core', async () => {
   expect((await literature.listTools()).tools.map((tool) => tool.name)).not.toEqual(
     expect.arrayContaining(['get_service_status', 'start_service'])
   )
+})
+
+it('opens a validated Session with a local browser token without returning it', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-browser-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const getSessionUrl = vi.fn(async () => ({
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+    access: 'local',
+    requiresLogin: true
+  }))
+  const { client } = await harness(
+    vi.fn(async () => ({
+      baseUrl: 'http://127.0.0.1:44100',
+      configRoot: profile,
+      health: async () => ({ configRoot: profile }),
+      token: 'local-secret',
+      getSessionUrl
+    }))
+  )
+
+  const result = await client.callTool({
+    name: 'open_session',
+    arguments: { projectId: 'project-1', sessionId: 'session-1' }
+  })
+
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toEqual({
+    result: {
+      status: 'launch_requested',
+      access: 'local',
+      projectId: 'project-1',
+      sessionId: 'session-1'
+    }
+  })
+  expect(JSON.stringify(result)).not.toContain('local-secret')
+  expect(getSessionUrl).toHaveBeenCalledWith(
+    { projectId: 'project-1', sessionId: 'session-1' },
+    expect.any(Object)
+  )
+  expect(openBrowser).toHaveBeenCalledWith(
+    'http://127.0.0.1:44100/?token=local-secret&project=project-1&session=session-1'
+  )
+})
+
+it.each(['core', 'research', 'literature'] as const)(
+  'exposes Session browser opening only through Core (%s)',
+  async (group) => {
+    const { client } = await groupedHarness(vi.fn(), group)
+    expect((await client.listTools()).tools.some(({ name }) => name === 'open_session')).toBe(
+      group === 'core'
+    )
+  }
+)
+
+it.each(['remote', 'wrong-session', 'missing-session', 'browser-failed', 'copied-profile'])(
+  'does not report a successful Session launch for %s',
+  async (failure) => {
+    vi.mocked(openBrowser).mockClear()
+    vi.mocked(openBrowser).mockResolvedValue(failure !== 'browser-failed')
+    const profile = await mkdtemp(join(tmpdir(), 'osci-browser-failure-'))
+    cleanup.push(() => rm(profile, { recursive: true, force: true }))
+    const sdk = {
+      configRoot: profile,
+      health: async () => ({ configRoot: failure === 'copied-profile' ? tmpdir() : profile }),
+      baseUrl: failure === 'remote' ? 'https://example.com' : 'http://127.0.0.1:44100',
+      token: 'local-secret',
+      getSessionUrl: vi.fn(async () => {
+        if (failure === 'missing-session')
+          throw new OpenScienceApiError('Session not found.', { code: 'not_found', status: 404 })
+        return {
+          projectId: 'project-1',
+          sessionId: failure === 'wrong-session' ? 'different' : 'session-1'
+        }
+      })
+    }
+    const { client } = await harness(vi.fn(async () => sdk))
+    const result = await client.callTool({
+      name: 'open_session',
+      arguments: { projectId: 'project-1', sessionId: 'session-1' }
+    })
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result)).not.toContain('local-secret')
+    if (failure !== 'browser-failed') expect(openBrowser).not.toHaveBeenCalled()
+    vi.mocked(openBrowser).mockResolvedValue(true)
+  }
+)
+
+it('uploads a local input through Research and returns the exact version', async () => {
+  const uploadProjectFile = vi.fn(async () => ({
+    status: 'completed',
+    source: 'upload',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1'
+  }))
+  const { client } = await harness(vi.fn(async () => ({ uploadProjectFile })))
+  const result = await client.callTool({
+    name: 'upload_project_file',
+    arguments: {
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      sourcePath: '/selected/input.csv',
+      requestId: 'upload-1'
+    }
+  })
+  expect(result.structuredContent).toMatchObject({
+    result: { status: 'completed', sourceFileId: 'file-1', sourceVersionId: 'version-1' }
+  })
+  expect(uploadProjectFile).toHaveBeenCalledWith(
+    'project-1',
+    { sessionId: 'session-1', sourcePath: '/selected/input.csv', requestId: 'upload-1' },
+    expect.any(Object)
+  )
+  const rejected = await client.callTool({
+    name: 'upload_project_file',
+    arguments: { projectId: 'project-1', sourcePath: '/selected/input.csv', requestId: 'upload-1' }
+  })
+  expect(rejected.isError).toBe(true)
+  expect(uploadProjectFile).toHaveBeenCalledTimes(1)
+})
+
+it('recovers an uncertain upload through its upload receipt rather than a research submission', async () => {
+  const { client } = await harness(
+    vi.fn(async () => ({
+      uploadProjectFile: async () => {
+        throw new OpenScienceApiError('Timeout', { code: 'timeout' })
+      }
+    }))
+  )
+  const result = await client.callTool({
+    name: 'upload_project_file',
+    arguments: {
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      sourcePath: '/selected/input.csv',
+      requestId: 'original-upload'
+    }
+  })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      requestId: 'original-upload',
+      retryable: false,
+      next: [{ action: 'get_project_file_upload', arguments: { requestId: 'original-upload' } }]
+    }
+  })
 })
 
 it('allows a first Codex subscription handoff before a Provider exists', async () => {

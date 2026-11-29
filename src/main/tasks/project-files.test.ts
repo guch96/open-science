@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { readProjectFile, MAX_PROJECT_FILE_READ_BYTES } from './project-files'
 
-const lease = (bytes: Uint8Array, overrides: Record<string, unknown> = {}) => ({
+type FileLease = Awaited<ReturnType<Parameters<typeof readProjectFile>[0]['openVersion']>>
+
+const lease = (bytes: Uint8Array, overrides: Record<string, unknown> = {}): FileLease => ({
   logicalFile: {
     source: 'upload' as const,
     id: 'file-1',
@@ -39,7 +41,7 @@ const lease = (bytes: Uint8Array, overrides: Record<string, unknown> = {}) => ({
 describe('readProjectFile', () => {
   it('reads an exact historical version as bounded UTF-8 text', async () => {
     const content = new TextEncoder().encode('old\ntext')
-    const openVersion = async () => lease(content)
+    const openVersion = async (): Promise<FileLease> => lease(content)
 
     await expect(
       readProjectFile(
@@ -63,7 +65,7 @@ describe('readProjectFile', () => {
   it('returns a continuation offset when the requested version exceeds the read budget', async () => {
     const content = new Uint8Array(MAX_PROJECT_FILE_READ_BYTES + 10)
     content.fill(65)
-    const openVersion = async () =>
+    const openVersion = async (): Promise<FileLease> =>
       lease(content, {
         version: {
           ...lease(content).version,
@@ -90,7 +92,7 @@ describe('readProjectFile', () => {
   })
 
   it('rejects a caller supplied offset outside the exact version', async () => {
-    const openVersion = async () => lease(new TextEncoder().encode('short'))
+    const openVersion = async (): Promise<FileLease> => lease(new TextEncoder().encode('short'))
     await expect(
       readProjectFile(
         { openVersion },

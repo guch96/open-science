@@ -230,6 +230,8 @@ type WebServerOptions = {
         | 'listSessionHistory'
         | 'listProjectFiles'
         | 'readProjectFile'
+        | 'uploadProjectFile'
+        | 'getProjectFileUpload'
         | 'switchSessionBranch'
         | 'listNotebookRuns'
         | 'getNotebookRun'
@@ -1613,6 +1615,47 @@ const handleTaskApiRequest = async (
         return true
       }
       const projectFileReadMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files\/read$/)
+      const projectFileUploadStatusMatch = url.pathname.match(
+        /^\/api\/v1\/project-file-uploads\/([^/]+)$/
+      )
+      if (projectFileUploadStatusMatch && request.method === 'GET' && tasks.getProjectFileUpload) {
+        if (!canRelayTaskInteraction(callerContext))
+          throw new TaskApiError(
+            'task_relay_required',
+            'Upload status requires a local authenticated Task connection.'
+          )
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.getProjectFileUpload(
+            decodeURIComponent(projectFileUploadStatusMatch[1])
+          )
+        })
+        return true
+      }
+      const projectFileUploadMatch = url.pathname.match(
+        /^\/api\/v1\/projects\/([^/]+)\/files\/upload$/
+      )
+      if (projectFileUploadMatch && request.method === 'POST' && tasks.uploadProjectFile) {
+        if (!canRelayTaskInteraction(callerContext))
+          throw new TaskApiError(
+            'task_relay_required',
+            'Project file uploads require a local authenticated Task connection.'
+          )
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.uploadProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileUploadMatch[1])
+          })
+        })
+        return true
+      }
       if (projectFileReadMatch && request.method === 'POST' && tasks.readProjectFile) {
         const body = (await readJsonBody(
           request,

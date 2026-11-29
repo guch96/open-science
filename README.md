@@ -277,6 +277,14 @@ Use this order when an Agent handles a package:
    research turn. A Fork does not silently approve a stopped Notebook operation or other pending
    user decision.
 
+For a new local dataset, use Research MCP's `upload_project_file` or
+`open-science project file upload <absolute-path> --project <id> --session <id> --request-id <id>`.
+The target Session must be writable. Keep the returned file/version IDs for research, and query
+`get_project_file_upload` with the original request ID after a timeout or disconnect. To open a
+Session in the local browser, use Core MCP's `open_session` or
+`open-science session open --project <id> --session <id>` after the user requests it. These opening
+actions establish local browser authentication without returning its token in the Agent response.
+
 If an import, Fork or export response is lost or times out, keep the original operation and
 correlation IDs and query `get_package_operation` before doing anything else. An unconfirmed result
 does not prove that the operation failed, so do not submit the same write again automatically.

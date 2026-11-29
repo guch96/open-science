@@ -504,6 +504,7 @@ export type TaskApiErrorCode =
   | 'question_already_answered'
   | 'notebook_environment_operation_conflict'
   | 'submission_conflict'
+  | 'request_id_conflict'
   | 'submission_unavailable'
   | 'submission_not_found'
   | 'session_read_only'

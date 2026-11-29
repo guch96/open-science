@@ -233,8 +233,21 @@ To open the Web UI later, request its authenticated URL explicitly:
 open-science url
 ```
 
-`open-science url` is the only command that intentionally prints an authenticated browser URL. Normal
-human-readable, JSON, and JSONL output never includes the local token.
+`open-science url` is the only command that intentionally prints an authenticated browser URL. Add
+`--project <project-id> --session <session-id>` to target a validated Session. Normal human-readable,
+JSON, and JSONL output never includes the local token.
+
+To open a Session directly without printing its private URL, use:
+
+```bash
+open-science session open --project <project-id-or-name> --session <session-id> --json
+```
+
+Core MCP exposes the same action as `open_session({projectId, sessionId})`. Use it when the user
+requests opening the page, including after an unauthenticated Session link displays `Unauthorized`.
+It validates the Session's Project before launching the local browser. The result `launch_requested`
+confirms that the operating system accepted the launch, not that the page finished loading.
+`get_session_url` remains a token-free lookup for browsers with an existing local login cookie.
 
 Use `--port <port>` to override `OPEN_SCIENCE_WEB_PORT`, or the default port of `44100` when neither is set. `start` discovers the matching npm platform package, the standalone
 Node entry bundled beside the CLI, or `out/backend/index.cjs` in a source checkout. Build the
@@ -1493,6 +1506,9 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 | `get_session`                           | Read Session status and import or Fork provenance                          |
 | `list_project_files`                    | List Project uploads and published Artifacts                               |
 | `read_project_file`                     | Read a bounded range of one exact file Version                             |
+| `upload_project_file`                   | Upload a selected local file into a writable Project Session               |
+| `get_project_file_upload`               | Query the durable receipt of an upload by its original request ID          |
+| `open_session`                          | Open a validated Session in the authenticated local browser                |
 | `list_session_branches`                 | List Frame and Message Branch selections for a Session                     |
 | `list_session_history`                  | Read a bounded page of one Message Branch history                          |
 | `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch                          |
@@ -1543,6 +1559,30 @@ operations require the revision returned by the corresponding read: use
 `update_session_archive` with `projectId`, `sessionId`, `archived`, and `expectedRevision`.
 Stale revisions, active work, pending authorization, and imported read-only Sessions are rejected;
 read the latest object before retrying.
+
+To use a local dataset in a writable Session, upload the user-selected file first:
+
+```bash
+open-science project file upload /absolute/path/observations.csv \
+  --project <project-id-or-name> --session <session-id> --request-id input-001 --json
+open-science project file status --request-id input-001 --json
+```
+
+Research MCP provides `upload_project_file` with `projectId`, `sessionId`, `sourcePath`, and
+`requestId`, and `get_project_file_upload` with `requestId`. The local bearer-authenticated service
+streams the selected regular file into its existing upload store. The completed receipt includes
+`sourceFileId`, `sourceVersionId`, `name`, `sizeBytes`, and SHA-256 `checksum`. Use
+`list_project_files` and `read_project_file` to check that exact version. When continuing research,
+include those identifiers in the prompt so the research Agent can use the existing
+`host.artifactPath(sourceVersionId)` mechanism to stage the version for Notebook access.
+
+Keep the request ID before submission. After a timeout or disconnect, query the original operation
+before retrying. A completed request returns the original version even after a service restart.
+An interrupted operation reports `unconfirmed` and cannot publish again under the same ID. Inspect
+Project files to determine whether it published before creating a new request. Source paths and
+optional display names are bound to the request ID. A repeat with different arguments is rejected.
+Uploads require a writable Session in the selected Project and explicit user authorization for the
+local input. A successful upload does not start research or approve Notebook execution.
 
 Generate and retain a `requestId` before calling `start_run` over MCP or `tools call`. Send
 `{ "requestId": "analysis-001", "projectId": "…", "prompt": "…" }`. The result is a durable

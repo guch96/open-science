@@ -190,6 +190,74 @@ it('does not expose unexpected RPC body stream errors', async () => {
 const runWithCallerContext = <Result>(_context: CallerContext, operation: () => Result): Result =>
   operation()
 
+it('routes local Project file uploads and exact operation lookups', async () => {
+  const uploadResult = {
+    requestId: 'upload-1',
+    operationId: 'upload-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    source: 'upload',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1',
+    name: 'input.csv',
+    sizeBytes: 10,
+    checksum: 'a'.repeat(64),
+    status: 'completed'
+  }
+  const uploadProjectFile = vi.fn(async () => uploadResult)
+  const getProjectFileUpload = vi.fn(async () => ({ status: 'completed', result: uploadResult }))
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: vi.fn() },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      uploadProjectFile,
+      getProjectFileUpload
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/fake/root',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' }
+  const body = { sessionId: 'session-1', sourcePath: '/tmp/input.csv', requestId: 'upload-1' }
+  const uploaded = await fetch(`${base}/api/v1/projects/project-1/files/upload`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  })
+  expect(uploaded.status).toBe(200)
+  expect(uploadProjectFile).toHaveBeenCalledWith({ ...body, projectId: 'project-1' })
+  expect(await uploaded.json()).toEqual({ data: uploadResult })
+  const status = await fetch(`${base}/api/v1/project-file-uploads/upload-1`, { headers })
+  expect(status.status).toBe(200)
+  expect(getProjectFileUpload).toHaveBeenCalledWith('upload-1')
+  for (const browserAuth of [
+    { suffix: '', headers: { cookie: 'open_science_web_token=test-token' } },
+    { suffix: '?token=test-token', headers: {} as Record<string, string> }
+  ]) {
+    const rejected = await fetch(
+      `${base}/api/v1/projects/project-1/files/upload${browserAuth.suffix}`,
+      {
+        method: 'POST',
+        headers: { ...browserAuth.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+      }
+    )
+    expect(rejected.status).toBeGreaterThanOrEqual(400)
+  }
+  expect(uploadProjectFile).toHaveBeenCalledTimes(1)
+})
+
 const readLogRecords = async (logDir: string): Promise<Record<string, unknown>[]> => {
   await flushLogs()
   return (await readFile(join(logDir, 'main.log'), 'utf8'))

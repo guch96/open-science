@@ -1318,6 +1318,35 @@ export class OpenScienceClient {
     access: 'local'
     requiresLogin: boolean
   }>
+  uploadProjectFile(
+    projectId: string,
+    request: { sessionId: string; sourcePath: string; requestId: string; fileName?: string },
+    options?: RequestOptions
+  ): Promise<{
+    requestId: string
+    operationId: string
+    projectId: string
+    sessionId: string
+    source: 'upload'
+    sourceFileId: string
+    sourceVersionId: string
+    name: string
+    sizeBytes: number
+    checksum: string
+    status: 'completed'
+  }>
+  getProjectFileUpload(
+    requestId: string,
+    options?: RequestOptions
+  ): Promise<{
+    requestId: string
+    operationId: string
+    projectId: string
+    sessionId: string
+    status: 'pending' | 'completed' | 'failed' | 'unconfirmed'
+    result?: Awaited<ReturnType<OpenScienceClient['uploadProjectFile']>>
+    error?: { code: string; message: string }
+  }>
   listSessionBranches(
     request: { projectId: string; sessionId: string; cursor?: string; limit?: number },
     options?: RequestOptions

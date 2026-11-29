@@ -1,8 +1,44 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { OpenScienceApiError } from './index.mjs'
+import { verifyServiceConfigRoot } from './runtime-control.mjs'
 
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+
+export const authenticatedSessionUrl = async (client, request, options) => {
+  const url = new URL('/', client.baseUrl)
+  if (
+    !client.configRoot ||
+    url.protocol !== 'http:' ||
+    url.hostname !== '127.0.0.1' ||
+    url.username ||
+    url.password ||
+    !client.token
+  ) {
+    throw new OpenScienceApiError('Opening a Session requires a local Profile connection.', {
+      code: 'browser_unavailable'
+    })
+  }
+  const health = await client.health(options)
+  try {
+    await verifyServiceConfigRoot(client.configRoot, health.configRoot)
+  } catch {
+    throw new OpenScienceApiError('The running service could not confirm this Profile.', {
+      code: 'service_identity_unverified'
+    })
+  }
+  const target = await client.getSessionUrl(request, options)
+  if (target.projectId !== request.projectId || target.sessionId !== request.sessionId)
+    throw new OpenScienceApiError('The service returned a different Project or Session.', {
+      code: 'state_conflict'
+    })
+  url.searchParams.set('token', client.token)
+  url.searchParams.set('project', target.projectId)
+  url.searchParams.set('session', target.sessionId)
+  options?.signal?.throwIfAborted()
+  return url
+}
 
 export const openBrowser = (url) => {
   const [command, args] =

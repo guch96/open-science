@@ -31,7 +31,7 @@ import {
   isMissingMcpDependency,
   repairMcp
 } from './mcp-repair.mjs'
-import { openBrowser } from './agent-setup-action.mjs'
+import { authenticatedSessionUrl, openBrowser } from './agent-setup-action.mjs'
 import { startLaunchLogReader } from './launch-log.mjs'
 import { protectInstallationStartup } from './installation-startup.cjs'
 import {
@@ -76,6 +76,8 @@ Commands:
   connector remove <id> | test <id>
   credential list | add | update <id>  Read credential JSON from stdin for writes
   project list
+  project file upload <absolute-path> --project <id-or-name> --session <id> --request-id <id>
+  project file status --request-id <id>
   project create <name> [--description <text>] [--agent-context <text> | --agent-context-file <path>]
   project update <id-or-name> [--name <name>] [--description <text>] [--agent-context <text> | --agent-context-file <path> | --clear-agent-context]
   project session-defaults show <id-or-name>  Automation new-session defaults
@@ -85,6 +87,7 @@ Commands:
   run wait <run-id> | --request-id <request-id> [--timeout-ms <ms>]
   run cancel <run-id>
   session status <session-id>
+  session open --project <id-or-name> --session <id>
   url [--project <project-id> --session <session-id>]
   session config show <session-id>
   session config update <session-id> --revision <number> [session options]
@@ -319,11 +322,13 @@ const POSITIONAL_LIMITS = new Map([
   ['url', 0],
   ['codex login', 0],
   ['project list', 0],
+  ['project file', 2],
   ['run', 0],
   ['run status', 1],
   ['run wait', 1],
   ['run cancel', 1],
   ['session status', 1],
+  ['session open', 0],
   ['session config', 2],
   ['session export', 1],
   ['session fork', 1],
@@ -598,13 +603,18 @@ export const parseCliArgs = (argv) => {
     )
   }
   if (options.requestId !== undefined) {
-    if (command !== 'run' || (subcommand && !['status', 'wait'].includes(subcommand)))
-      throw new CliUsageError('--request-id requires run, run status, or run wait.')
+    if (
+      !(command === 'project' && subcommand === 'file') &&
+      (command !== 'run' || (subcommand && !['status', 'wait'].includes(subcommand)))
+    )
+      throw new CliUsageError(
+        '--request-id requires run, run status, run wait, or project file upload.'
+      )
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.requestId))
       throw new CliUsageError(
         'Request ID must contain 1–128 letters, digits, underscores or hyphens.'
       )
-    if (subcommand && positionals.length)
+    if (command === 'run' && subcommand && positionals.length)
       throw new CliUsageError('Use a Run ID or --request-id, not both.')
   }
   if (options.json && options.jsonl) {
@@ -1433,12 +1443,13 @@ export const urlCommand = async (options, deps = DEFAULT_DEPS) => {
     if (!options.project || !options.session)
       throw new CliUsageError('--project and --session must be supplied together.')
     const client = await deps.connect({ configRoot: state.configRoot })
-    const result = await client.getSessionUrl({
+    const target = {
       projectId: options.project,
       sessionId: options.session
-    })
-    deps.log(result.url)
-    return result
+    }
+    const url = await authenticatedSessionUrl(client, target)
+    deps.log(url.href)
+    return { ...target, url: url.href, requiresLogin: false, access: 'local' }
   }
   deps.log(await authenticatedUrl(state, deps))
 }
@@ -1875,6 +1886,46 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
       signal,
       connect: async () => client
     })
+  }
+
+  if (command === 'session' && subcommand === 'open') {
+    if (!options.project || !options.session)
+      throw new CliUsageError('--project and --session are required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    outputValue(
+      await call('open_session', { projectId, sessionId: options.session }),
+      options,
+      deps
+    )
+    return
+  }
+  if (command === 'project' && subcommand === 'file') {
+    if (positionals[0] === 'status') {
+      if (positionals.length !== 1 || !options.requestId)
+        throw new CliUsageError('Use project file status --request-id <id>.')
+      outputValue(
+        await call('get_project_file_upload', { requestId: options.requestId }),
+        options,
+        deps
+      )
+      return
+    }
+    if (positionals[0] !== 'upload' || !positionals[1])
+      throw new CliUsageError('Use project file upload <absolute-path>.')
+    if (!options.project || !options.session || !options.requestId)
+      throw new CliUsageError('--project, --session and --request-id are required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    outputValue(
+      await call('upload_project_file', {
+        projectId,
+        sessionId: options.session,
+        sourcePath: positionals[1],
+        requestId: options.requestId
+      }),
+      options,
+      deps
+    )
+    return
   }
 
   if (command === 'compute' && subcommand === 'host') {

@@ -92,6 +92,38 @@ export type ReadProjectFileResult = {
   content: string
 }
 
+export type UploadProjectFileRequest = {
+  projectId: string
+  sessionId: string
+  sourcePath: string
+  requestId: string
+  fileName?: string
+}
+
+export type UploadProjectFileResult = {
+  requestId: string
+  operationId: string
+  projectId: string
+  sessionId: string
+  source: 'upload'
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  sizeBytes: number
+  checksum: string
+  status: 'completed'
+}
+
+export type ProjectFileUploadOperation = {
+  requestId: string
+  operationId: string
+  projectId: string
+  sessionId: string
+  status: 'pending' | 'completed' | 'failed' | 'unconfirmed'
+  result?: UploadProjectFileResult
+  error?: { code: string; message: string }
+}
+
 // Compatibility lookup for a restored preview tab. Hints identify metadata only; callers still
 // read file bytes through the returned logical sourceFileId/sourceVersionId pair.
 export type ResolveProjectFileRequest = {

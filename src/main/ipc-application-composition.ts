@@ -18,7 +18,7 @@ import type { ArtifactReproducibilityCheckState } from '../shared/artifact-repro
 import type { SessionSummary } from '../shared/session-persistence'
 import { type AppIconPreview, type AppIconVariant } from '../shared/settings'
 import type { UploadTransferProgress } from '../shared/uploads'
-import type { ReadProjectFileRequest } from '../shared/project-files'
+import type { ReadProjectFileRequest, UploadProjectFileRequest } from '../shared/project-files'
 import { createAcpRuntime } from './acp/runtime-composition'
 import type { ApplicationCommandComposition } from './application-command-composition-contract'
 import { createApplicationEventModule, type ApplicationEventSource } from './application-events'
@@ -79,6 +79,7 @@ import { netFetchStandard } from './network-fetch'
 import { OrgCaseService } from './session-package/org-cases'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
 import { runtimeMetadata } from './runtime-metadata'
+import { uploadProjectFile } from './web-service/project-file-upload'
 
 import {
   createQuitPreparation,
@@ -1092,7 +1093,42 @@ export const createApplicationModules = async (
       projectFiles: {
         listFiles: (request) => sessionAuthority.projectFilesRepository.listFiles(request),
         readFile: (request: ReadProjectFileRequest) =>
-          readProjectFile(uploadStorage.managedFileVersionService, request)
+          readProjectFile(uploadStorage.managedFileVersionService, request),
+        uploadFile: async (request: UploadProjectFileRequest) => {
+          const session = await sessionAuthority.sessionPersistenceCoordinator.readSessionSnapshot(
+            request.projectId,
+            request.sessionId
+          )
+          if (!session) throw new Error('The target Session was not found.')
+          if (session.packageOrigin)
+            throw new Error('Imported read-only Sessions cannot receive uploads.')
+          return withDataRootWrite(() =>
+            projectLifecycle.archiveCoordinator.withSessionAvailable(
+              request.projectId,
+              request.sessionId,
+              () =>
+                uploadProjectFile(request, {
+                  repository: uploadStorage.uploadRepository,
+                  withSessionMutation: (projectId, sessionId, mutation) =>
+                    sessionAuthority.sessionPersistenceCoordinator.runSessionMutation(
+                      projectId,
+                      sessionId,
+                      async () => {
+                        const current = await sessionFoundation.sessionRepository.loadSession(
+                          projectId,
+                          sessionId
+                        )
+                        if (!current || current.projectId !== projectId)
+                          throw new Error('The target Session was not found in this Project.')
+                        if (current.packageOrigin)
+                          throw new Error('Imported read-only Sessions cannot receive uploads.')
+                        return mutation()
+                      }
+                    )
+                })
+            )
+          )
+        }
       },
       specialists: {
         resolve: (reference) =>

@@ -110,7 +110,124 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
     expect.arrayContaining(['search_literature', 'get_literature_item'])
   )
   expect(names[2]).not.toContain('list_projects')
+  expect(names[0]).toContain('open_session')
+  expect(names[1]).not.toContain('open_session')
+  expect(names[2]).not.toContain('open_session')
+  expect(names[1]).toContain('upload_project_file')
+  expect(names[0]).not.toContain('upload_project_file')
+  expect(names[2]).not.toContain('upload_project_file')
 })
+
+it('transports a Session file upload through CLI and real Research MCP', async () => {
+  const observed: unknown[] = []
+  const receipt = {
+    status: 'completed',
+    requestId: 'upload-stdio',
+    operationId: 'upload-stdio',
+    projectId: 'p1',
+    sessionId: 's1',
+    source: 'upload',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1',
+    name: 'input.csv',
+    sizeBytes: 4,
+    checksum: 'a'.repeat(64)
+  }
+  const agent = await resourceAgents(async (request, response) => {
+    if (request.url === '/api/v1/projects/p1/files/upload' && request.method === 'POST') {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      observed.push(JSON.parse(body))
+      response.end(JSON.stringify({ data: receipt }))
+    } else {
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    }
+  })
+  const args = {
+    projectId: 'p1',
+    sessionId: 's1',
+    sourcePath: '/selected/input.csv',
+    requestId: 'upload-stdio'
+  }
+  expect(await agent.cli('upload_project_file', args)).toEqual({ result: receipt })
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  await core.callTool({ name: 'get_agent_guide' })
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  expect(
+    (await research.callTool({ name: 'upload_project_file', arguments: args })).structuredContent
+  ).toEqual({ result: receipt })
+  expect(observed).toEqual([
+    { sessionId: 's1', sourcePath: '/selected/input.csv', requestId: 'upload-stdio' },
+    { sessionId: 's1', sourcePath: '/selected/input.csv', requestId: 'upload-stdio' }
+  ])
+})
+
+it.skipIf(process.platform === 'win32')(
+  'opens an authenticated Session through real Core stdio without returning its token',
+  async () => {
+    const agent = await resourceAgents((request, response) => {
+      if (request.url === '/api/v1/sessions/s1/url?projectId=p1') {
+        response.end(
+          JSON.stringify({
+            data: { projectId: 'p1', sessionId: 's1', requiresLogin: true, access: 'local' }
+          })
+        )
+      } else if (request.url === '/api/v1/projects') {
+        response.end(JSON.stringify({ data: [{ id: 'p1', name: 'Project' }] }))
+      } else {
+        response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+      }
+    })
+    const bin = join(agent.profile, 'browser-bin')
+    const captured = join(agent.profile, 'browser-target.txt')
+    await mkdir(bin)
+    await writeFile(
+      join(bin, process.platform === 'darwin' ? 'open' : 'xdg-open'),
+      '#!/bin/sh\nprintf "%s" "$1" > "$TEST_BROWSER_TARGET"\n',
+      { mode: 0o700 }
+    )
+    const core = await connectMcp(
+      agent.profile,
+      {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TEST_BROWSER_TARGET: captured
+      } as Record<string, string>,
+      cli,
+      'core'
+    )
+    const result = await core.callTool({
+      name: 'open_session',
+      arguments: { projectId: 'p1', sessionId: 's1' }
+    })
+    expect(result.isError).not.toBe(true)
+    const url = new URL(await readFile(captured, 'utf8'))
+    expect(url.hostname).toBe('127.0.0.1')
+    expect(url.searchParams.get('project')).toBe('p1')
+    expect(url.searchParams.get('session')).toBe('s1')
+    expect(url.searchParams.get('token')).toBeTruthy()
+    expect(JSON.stringify(result)).not.toContain(url.searchParams.get('token'))
+    expect(result.structuredContent).toMatchObject({ result: { status: 'launch_requested' } })
+    const { stdout, stderr } = await runCli(
+      [
+        'session',
+        'open',
+        '--project',
+        'p1',
+        '--session',
+        's1',
+        '--profile',
+        agent.profile,
+        '--json'
+      ],
+      undefined,
+      { PATH: `${bin}:${process.env.PATH}`, TEST_BROWSER_TARGET: captured }
+    )
+    expect(JSON.parse(stdout)).toEqual(result.structuredContent?.result)
+    expect(stdout + stderr).not.toContain(url.searchParams.get('token'))
+    expect(await readFile(captured, 'utf8')).toBe(url.href)
+  }
+)
 
 it('waits for grouped registration before the first setup call', async () => {
   const agent = await resourceAgents((request, response) => {
@@ -474,7 +591,7 @@ async function resourceAgents(
     }
     response.setHeader('content-type', 'application/json')
     if (request.url === '/api/bootstrap') {
-      response.end(JSON.stringify({ taskCapabilities }))
+      response.end(JSON.stringify({ taskCapabilities, configRoot: profile }))
       return
     }
     void Promise.resolve(handle(request, response)).catch(() => response.writeHead(500).end())
@@ -2185,6 +2302,9 @@ it('discovers the same local guide and capability schemas without a running serv
   const setupBrowser = tools.find((tool) => tool.name === 'open_setup')
   expect(setupBrowser?.description).toMatch(/explicitly asks to open Web/)
   expect(setupBrowser?.description).toMatch(/provider.*requires a browser sign-in/i)
+  const sessionBrowser = tools.find((tool) => tool.name === 'open_session')
+  expect(sessionBrowser?.description).toMatch(/explicit user action/i)
+  expect(sessionBrowser?.description).toMatch(/never returned to the Agent/i)
 
   const { resources } = await client.listResources()
   const guide = resources.find((resource) => resource.uri === 'openscience://agent/guide')

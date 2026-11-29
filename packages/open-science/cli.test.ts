@@ -25,7 +25,8 @@ import {
   startCommand,
   stopCommand,
   statusCommand,
-  toAgentStopServiceResult
+  toAgentStopServiceResult,
+  urlCommand
 } from './cli.mjs'
 
 const runTaskCommand = (
@@ -44,6 +45,40 @@ const acceptedSubmission = (runId = 'run-1'): ReturnType<typeof vi.fn> =>
 const running = { id: 'run-1', sessionId: 'session-1', status: 'running' }
 const artifactList = (): Promise<Array<{ id: string; name: string }>> =>
   Promise.resolve([{ id: 'artifact-1', name: 'report.md' }])
+
+it('uploads a file with an explicit Session and retained request ID', async () => {
+  const uploadProjectFile = vi.fn(async () => ({
+    status: 'completed',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1'
+  }))
+  const log = vi.fn()
+  await runTaskCommand(
+    parseCliArgs([
+      'project',
+      'file',
+      'upload',
+      '/selected/input.csv',
+      '--project',
+      'Research',
+      '--session',
+      'session-1',
+      '--request-id',
+      'upload-1',
+      '--json'
+    ]),
+    { connect: async () => ({ listProjects, uploadProjectFile }), log }
+  )
+  expect(uploadProjectFile).toHaveBeenCalledWith(
+    'project-1',
+    { sessionId: 'session-1', sourcePath: '/selected/input.csv', requestId: 'upload-1' },
+    expect.any(Object)
+  )
+  expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+    status: 'completed',
+    sourceVersionId: 'version-1'
+  })
+})
 
 describe('CLI help', () => {
   it.each([undefined, 'run', 'project', 'version', 'paths', 'mcp', 'repair'])(
@@ -2654,6 +2689,43 @@ describe('service interruption results', () => {
 })
 
 describe('local service CLI status', () => {
+  it('prints an authenticated URL for a validated target Session', async () => {
+    const log = vi.fn()
+    await urlCommand(
+      { project: 'project-1', session: 'session-1' },
+      {
+        findServiceState: async () => ({
+          pid: 12345,
+          port: 44100,
+          configRoot: tmpdir()
+        }),
+        isAlive: () => true,
+        readWebToken: async () => 'fixture-token',
+        fetch: async () => ({
+          ok: true,
+          json: async () => ({ configRoot: tmpdir() })
+        }),
+        connect: async () => ({
+          configRoot: tmpdir(),
+          baseUrl: 'http://127.0.0.1:44100',
+          token: 'fixture-token',
+          health: async () => ({ configRoot: tmpdir() }),
+          getSessionUrl: async () => ({
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+            access: 'local',
+            requiresLogin: true
+          })
+        }),
+        log
+      }
+    )
+    expect(log).toHaveBeenCalledWith(
+      'http://127.0.0.1:44100/?token=fixture-token&project=project-1&session=session-1'
+    )
+  })
+
   it('does not send a legacy shutdown request when the authenticated bootstrap belongs to another root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cli-legacy-root-unit-'))
     const copy = await mkdtemp(join(tmpdir(), 'cli-legacy-copy-unit-'))

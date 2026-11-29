@@ -537,6 +537,18 @@ export class OpenScienceClient {
     )
   }
 
+  uploadProjectFile(projectId, request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/files/upload`, {
+      ...options,
+      method: 'POST',
+      body: request
+    })
+  }
+
+  getProjectFileUpload(requestId, options) {
+    return this.request(`/api/v1/project-file-uploads/${encodeURIComponent(requestId)}`, options)
+  }
+
   listSessionBranches(request, options) {
     return this.#readSessionHistoryPage('branches', request, options)
   }

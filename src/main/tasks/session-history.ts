@@ -1,13 +1,21 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { createLinearConversationGraph, resolveMessageBranchPath } from '../../shared/conversation-graph'
+import {
+  createLinearConversationGraph,
+  resolveMessageBranchPath
+} from '../../shared/conversation-graph'
 import { SESSION_HISTORY_PAGE_SIZE } from '../../shared/session-history'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { TaskRunnerError } from './task-runner-error'
 
-const storageId = z.string().min(1).max(512).refine(
-  (id) => id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\') && !id.includes('\0')
-)
+const storageId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (id) =>
+      id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\') && !id.includes('\0')
+  )
 const cursor = z.string().min(1).max(2048).optional()
 const scope = { projectId: storageId, sessionId: storageId }
 const branchesRequest = z.strictObject({
@@ -25,7 +33,14 @@ const historyRequest = z.strictObject({
 const cursorScope = (serviceId: string, session: PersistedChatSession, ...key: string[]): string =>
   createHash('sha256')
     .update(
-      JSON.stringify([serviceId, session.projectId, session.id, session.revision ?? 0, session.updatedAt, ...key])
+      JSON.stringify([
+        serviceId,
+        session.projectId,
+        session.id,
+        session.revision ?? 0,
+        session.updatedAt,
+        ...key
+      ])
     )
     .digest('base64url')
 
@@ -69,7 +84,20 @@ export const listSessionBranches = async (
   load: (sessionId: string, projectId: string) => Promise<PersistedChatSession>,
   serviceId: string,
   input: unknown
-) => {
+): Promise<{
+  projectId: string
+  sessionId: string
+  revision: number
+  activeFrameId: string
+  activeBranchId: string | undefined
+  items: Array<{
+    frameId: string
+    branchId: string
+    kind: ReturnType<typeof graphOf>['frames'][number]['kind'] | undefined
+    active: boolean
+  }>
+  nextCursor?: string
+}> => {
   const parsed = branchesRequest.safeParse(input)
   if (!parsed.success) throw new TaskRunnerError('invalid_request', 'Invalid Session branch query.')
   const { projectId, sessionId, cursor, limit } = parsed.data
@@ -106,9 +134,25 @@ export const listSessionHistory = async (
   load: (sessionId: string, projectId: string) => Promise<PersistedChatSession>,
   serviceId: string,
   input: unknown
-) => {
+): Promise<{
+  projectId: string
+  sessionId: string
+  frameId: string
+  branchId: string
+  revision: number
+  items: Array<
+    Pick<
+      PersistedChatSession['messages'][number],
+      'id' | 'role' | 'status' | 'createdAt' | 'content'
+    > & {
+      truncated: boolean
+    }
+  >
+  beforeCursor?: string
+}> => {
   const parsed = historyRequest.safeParse(input)
-  if (!parsed.success) throw new TaskRunnerError('invalid_request', 'Invalid Session history query.')
+  if (!parsed.success)
+    throw new TaskRunnerError('invalid_request', 'Invalid Session history query.')
   const { projectId, sessionId, branchId, beforeCursor, limit } = parsed.data
   const session = await load(sessionId, projectId)
   const graph = graphOf(session)
@@ -128,7 +172,9 @@ export const listSessionHistory = async (
       role,
       status,
       createdAt,
-      content: truncated ? content.slice(0, maxContentLength).replace(/[\uD800-\uDBFF]$/u, '') : content,
+      content: truncated
+        ? content.slice(0, maxContentLength).replace(/[\uD800-\uDBFF]$/u, '')
+        : content,
       truncated
     }
   })

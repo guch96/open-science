@@ -36,7 +36,7 @@ Use \`get_service_status\` to inspect the selected Profile without starting the 
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
 
-For the README setup request, install or connect MCP, discover capabilities, check readiness, and report what is missing and the next step. Keep the browser closed. If the user only asks where to act, give the page name or menu path. For requested setup changes, prefer the installed CLI or MCP capabilities. Use open_setup only when the user explicitly asks to open Web or when carrying out the chosen provider's sign-in flow requires a browser handoff.
+For the README setup request, install or connect MCP, discover capabilities, check readiness, and report what is missing and the next step. Keep the browser closed. If the user only asks where to act, give the page name or menu path. For requested setup changes, prefer the installed CLI or MCP capabilities. Use open_setup only when the user explicitly asks to open Web or when carrying out the chosen provider's sign-in flow requires a browser handoff. Use open_session only after the user explicitly asks to open a validated Project Session. It opens the authenticated local page on the host and never returns the Web token.
 
 Use list_runtimes and list_providers to find the runtime, providers, and models supported by this version. Ask the user to choose when they have not made a selection. Select and prepare only an authorized runtime. For a custom API provider, collect the base URL, model ID, and exact API protocol in this conversation; for an official provider, use the vendor and region from discovery. Save and verify with save_api_provider. For a new API key, omit both apiKeyEnv and credentialRef: this is the default terminal handoff. If it returns enter_provider_credential, display its command verbatim for the user to run in a terminal on the Open-Science host; do not ask the user to choose an environment variable or credential reference first. After the user finishes, follow verify, and match the returned provider ID, model and lastValidated protocol. Use activate_provider only for the user's authorized selection and with the active selection you observed before setup. Use configure_provider for the offered keyless option. Set credentialRef or apiKeyEnv only when the user explicitly names an existing one. Never request a secret in chat or pass its value as a tool argument. For OAuth, use the supported sign-in handoff and let the user complete consent. Recheck the same profile afterward.
 
@@ -77,7 +77,7 @@ When the user asks to import a .science package, use check_session_import with i
 
 If the import response or connection is lost, query the original package operation by operationId or correlationId before doing anything else; never submit the same import again. A read-only import can be inspected without a configured model. Only explicit user confirmation creates a writable Fork, and the Fork's returned Project and Session IDs must be used for later work.
 
-Use list_project_files to discover uploaded files and published Artifacts. Read a file only with its Project ID, source, sourceFileId and exact sourceVersionId from the catalog; use offset and limit for continuation. Never pass a local path or silently replace a requested historical Version with the current one. Treat base64 results as bounded binary content and follow nextOffset when truncated.
+For a user-selected local dataset, use upload_project_file with the writable Project and Session IDs, the authorized absolute sourcePath and a requestId retained before submission. Query get_project_file_upload with that ID after a timeout or disconnect; an unconfirmed outcome must not be blindly replayed with a new ID. The completed receipt names sourceFileId/sourceVersionId. Include the exact version in subsequent research instructions so the research Agent can stage it through host.artifactPath. Uploading does not grant Notebook execution approval. Use list_project_files to discover uploaded files and published Artifacts. Read a file only with its Project ID, source, sourceFileId and exact sourceVersionId from the catalog; use offset and limit for continuation. Never pass a local path or silently replace a requested historical Version with the current one. Treat base64 results as bounded binary content and follow nextOffset when truncated.
 
 After the user agrees to Fork, use the new Session IDs returned inside the Fork result for a separately authorized study, with a new request ID. The top-level IDs in the response refer to the source. A Fork does not grant permission to rerun work stopped by a Notebook refusal; the user must continue that work in the original Session.
 
@@ -488,6 +488,15 @@ export const agentErrorDetails = (
         : [{ action: 'get_run', runId: details.runId }]
     details.message =
       'The observation timed out. Query the original operation; it was not cancelled.'
+  }
+  if (
+    details.requestId &&
+    ['upload_project_file', 'get_project_file_upload'].includes(capability)
+  ) {
+    details.next = [
+      { action: 'get_project_file_upload', arguments: { requestId: details.requestId } }
+    ]
+    details.retryable = false
   }
   if (capability === 'respond_plan' && details.completionStatus === 'unconfirmed') {
     details.next = [

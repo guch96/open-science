@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { CodexAuthStatus } from './codex-auth'
 
 // Unit service tests do not start installed coding agents; the native probe has its own coverage.
 vi.mock('../acp/agent-process', async (importOriginal) => ({
@@ -460,7 +461,11 @@ describe('SettingsService provider facade', () => {
       resolvedPath: '/fixture/codex-acp',
       nativePath: '/fixture/codex'
     })
-    const ready = async () => ({ mode: 'isolated' as const, supported: true, authenticated: true })
+    const ready = async (): Promise<CodexAuthStatus> => ({
+      mode: 'isolated' as const,
+      supported: true,
+      authenticated: true
+    })
     service = new SettingsService({
       repository,
       configRoot: dir,

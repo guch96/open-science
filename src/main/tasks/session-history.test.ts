@@ -25,7 +25,7 @@ const session: PersistedChatSession = {
 const historyScope = { ...scope, branchId: 'message-branch-session' }
 
 it('defaults to the latest 80 messages and accepts at most 200', async () => {
-  const load = async () => session
+  const load = async (): Promise<PersistedChatSession> => session
   const recent = await listSessionHistory(load, 'profile', historyScope)
   expect(recent.items).toHaveLength(80)
   expect(recent.items[0]).toMatchObject({ id: 'message-125' })
@@ -40,11 +40,16 @@ it('defaults to the latest 80 messages and accepts at most 200', async () => {
   expect(earlier.items[0]).toMatchObject({ id: 'message-0' })
   expect(earlier.items.at(-1)).toMatchObject({ id: 'message-124' })
   expect(earlier.beforeCursor).toBeUndefined()
-  await expect(listSessionHistory(load, 'profile', { ...historyScope, limit: 201 })).rejects.toMatchObject({
+  await expect(
+    listSessionHistory(load, 'profile', { ...historyScope, limit: 201 })
+  ).rejects.toMatchObject({
     code: 'invalid_request'
   })
   await expect(
-    listSessionHistory(load, 'other-profile', { ...historyScope, beforeCursor: recent.beforeCursor })
+    listSessionHistory(load, 'other-profile', {
+      ...historyScope,
+      beforeCursor: recent.beforeCursor
+    })
   ).rejects.toMatchObject({ code: 'session_history_cursor_stale' })
 })
 
@@ -59,7 +64,7 @@ it('defaults to 20 branches and accepts at most 100', async () => {
   graph.branches.push(
     ...Array.from({ length: 100 }, (_, index) => ({ ...main, id: `alternate-${index}` }))
   )
-  const load = async () => ({ ...session, conversationGraph: graph })
+  const load = async (): Promise<PersistedChatSession> => ({ ...session, conversationGraph: graph })
   const first = await listSessionBranches(load, 'profile', scope)
   expect(first.items).toHaveLength(20)
   expect(first.items[0]).toMatchObject({ branchId: main.id, active: true })
@@ -72,7 +77,9 @@ it('defaults to 20 branches and accepts at most 100', async () => {
   expect(next.items).toHaveLength(81)
   expect(next.items[0]).toMatchObject({ branchId: 'alternate-19' })
   expect(next.nextCursor).toBeUndefined()
-  await expect(listSessionBranches(load, 'profile', { ...scope, limit: 101 })).rejects.toMatchObject({
+  await expect(
+    listSessionBranches(load, 'profile', { ...scope, limit: 101 })
+  ).rejects.toMatchObject({
     code: 'invalid_request'
   })
 })
