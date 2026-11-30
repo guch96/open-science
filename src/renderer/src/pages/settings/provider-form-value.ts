@@ -420,7 +420,9 @@ export const getProviderFormErrors = (
   if (value.type === 'custom') {
     if (!value.baseUrl.trim()) errors.baseUrl = 'Base URL is required.'
     else {
-      const baseUrlError = getCustomProviderBaseUrlError(value.baseUrl.trim())
+      const baseUrlError = getCustomProviderBaseUrlError(value.baseUrl.trim(), {
+        allowInsecureHttp: true
+      })
       if (baseUrlError) errors.baseUrl = baseUrlError
     }
     if (!rows && !value.model.trim()) errors.model = 'Model is required.'
@@ -579,6 +581,17 @@ export type ProviderKindAvailability = {
   showCodexSubscriptions?: boolean
   showClaudeIsolated?: boolean
 }
+
+export const providerKindAvailability = (
+  frameworkId: AgentFrameworkId,
+  providers: readonly { id: string }[],
+  desktop: boolean
+): ProviderKindAvailability => ({
+  codeBuddyProviders:
+    frameworkId === 'codebuddy' && desktop ? providers.map(({ id }) => id) : undefined,
+  showCodexSubscriptions: frameworkId === 'codex' || frameworkId === 'open-science-agent',
+  showClaudeIsolated: frameworkId === 'claude-code'
+})
 
 // Whether a provider kind is offered for the active framework. The type dropdown and the Add provider
 // picker share this so both surfaces list the same kinds.

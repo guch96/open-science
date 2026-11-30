@@ -534,6 +534,8 @@ export type UpsertProviderRequest = ProviderDraft & {
   // renderer loaded it. It affects command semantics only and is never persisted.
   requireExisting?: boolean
   expectedConfigRevision?: number
+  /** Main-owned capability; IPC writers set this only for a local explicit test/save. */
+  allowInsecureHttp?: boolean
   // Explicitly refreshes an existing imported Codex subscription from the user's CLI profile.
   // Ordinary edits remain app-owned and never cross that external profile boundary.
   reimportCodexAuthentication?: boolean
@@ -565,6 +567,8 @@ export type ValidateProviderRequest = {
   draft?: ProviderDraft
   // Optional model override for validating a saved provider before that model becomes active.
   model?: string
+  /** Main-owned capability; never accepted from remote callers. */
+  allowInsecureHttp?: boolean
 }
 
 // Structured validation outcome so the renderer can render an actionable message per category.
@@ -582,6 +586,8 @@ export type ValidationCategory =
   | 'unknown'
 
 export type ValidateProviderResult = {
+  // The login process could not be launched locally, before account authorization.
+  cliLaunchFailed?: boolean
   // Exact prospective model and route tested by the edit/save operation.
   testedTarget?: ProviderValidationTarget
   ok: boolean
@@ -683,6 +689,8 @@ export type NodeInstallHint = {
 }
 
 export type InstallClaudeRequest = {
+  // Correlates a cancellable onboarding install without affecting installs started in Settings.
+  signInAttemptId?: string
   source: ClaudeInstallSource
   // Optional trusted-source preference for an explicit install request. Automatic setup omits this
   // field and lets the installer try the official registry and China-friendly mirror in order.
@@ -708,6 +716,8 @@ export type CodexInstallSource = Exclude<ClaudeInstallSource, 'official-script'>
 // Codex supports only an app-managed bundle or the upstream npm-global adapter. Authentication is
 // always provider API-key based; ChatGPT/local Codex login is intentionally absent.
 export type InstallCodexRequest = {
+  // Onboarding probes the pair before installing and can cancel its own attempt.
+  signInAttemptId?: string
   source: CodexInstallSource
 }
 

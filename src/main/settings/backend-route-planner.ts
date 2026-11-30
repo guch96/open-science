@@ -41,6 +41,7 @@ import {
   normalizeMessagesRootUrl,
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl,
+  resolveMessagesUrl,
   type ResponsesNamespacedTool
 } from '@aipoch/providers/protocol'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
@@ -48,10 +49,39 @@ import { codexBridgeStaticMcpTools } from './codex-bridge-tools'
 import type { ProviderAccountsModule, ProviderRuntimeTarget } from './provider-accounts'
 
 import type { StoredSettings } from './types'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
+
+const providerHttpIsTrusted = (settings: StoredSettings, baseUrl?: string): boolean =>
+  providerNetworkDestinationIsTrusted(
+    baseUrl ?? '',
+    settings.notebookNetwork?.trustedPrivateDestinations ?? []
+  )
 type BackendRouteProviderPort = Pick<
   ProviderAccountsModule,
   'resolveRuntimeTarget' | 'resolveRuntimeModelCatalog'
 >
+
+const resolveRuntimeTargetForSettings = (
+  providers: BackendRouteProviderPort,
+  settings: StoredSettings,
+  provider: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[0],
+  selection: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[1],
+  framework: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[2]
+): ProviderRuntimeTarget =>
+  providerHttpIsTrusted(settings, provider.baseUrl)
+    ? providers.resolveRuntimeTarget(provider, selection, framework, { allowInsecureHttp: true })
+    : providers.resolveRuntimeTarget(provider, selection, framework)
+
+const resolveRuntimeModelCatalogForSettings = (
+  providers: BackendRouteProviderPort,
+  settings: StoredSettings,
+  provider: Parameters<BackendRouteProviderPort['resolveRuntimeModelCatalog']>[0],
+  framework: Parameters<BackendRouteProviderPort['resolveRuntimeModelCatalog']>[1]
+): ProviderRuntimeTarget[] =>
+  providerHttpIsTrusted(settings, provider.baseUrl)
+    ? providers.resolveRuntimeModelCatalog(provider, framework, { allowInsecureHttp: true })
+    : providers.resolveRuntimeModelCatalog(provider, framework)
+
 type BackendRoutePlanInput = Readonly<{
   settings: StoredSettings
   frameworkId: AgentFrameworkId
@@ -136,12 +166,19 @@ const piWireFor = (
     return { wire: 'chat-completions', oauth: 'xai' }
   }
   if (isLabProvider(target.provider.type)) {
-    const wire = preferredEndpoint(target.apiEndpoints, ['responses', 'chat-completions'])
+    const wire = preferredEndpoint(target.apiEndpoints, [
+      'responses',
+      'chat-completions',
+      'messages'
+    ])
     const base = target.provider.baseUrl?.replace(/\/+$/u, '')
     if (!wire || !base) return undefined
     return {
       wire,
-      endpoint: `${base}/${wire === 'responses' ? 'responses' : 'chat/completions'}`,
+      endpoint:
+        wire === 'messages'
+          ? resolveMessagesUrl(base)
+          : `${base}/${wire === 'responses' ? 'responses' : 'chat/completions'}`,
       oauth: 'lab'
     }
   }
@@ -224,7 +261,9 @@ class BackendRoutePlanner {
         : input.frameworkId === 'claude-code'
           ? []
           : activeProvider
-            ? this.providers.resolveRuntimeModelCatalog(
+            ? resolveRuntimeModelCatalogForSettings(
+                this.providers,
+                input.settings,
                 activeProvider,
                 getAgentFramework(input.frameworkId)
               )
@@ -531,7 +570,9 @@ class BackendRoutePlanner {
         configured =
           provider.id === active.providerId
             ? active
-            : this.providers.resolveRuntimeTarget(
+            : resolveRuntimeTargetForSettings(
+                this.providers,
+                settings,
                 provider,
                 { kind: 'configured', requestedModel: provider.model },
                 framework
@@ -542,7 +583,9 @@ class BackendRoutePlanner {
       }
       candidates.push(configured)
       try {
-        candidates.push(...this.providers.resolveRuntimeModelCatalog(provider, framework))
+        candidates.push(
+          ...resolveRuntimeModelCatalogForSettings(this.providers, settings, provider, framework)
+        )
       } catch {
         // A stale model catalog cannot discard the provider's configured target.
       }
