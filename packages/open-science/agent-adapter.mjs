@@ -37,7 +37,7 @@ Install Open-Science with the application's installer or npm package. Start the 
 
 If Open-Science is not installed, ask whether the user wants Desktop or CLI. Desktop installation does not imply that CLI or MCP is available: on macOS and Linux, install the launcher from Settings > General > Command line tool, add its directory to PATH, open a new terminal, and recheck \`open-science version --json\`. On Windows, recheck the launcher in a new terminal after installation. Prefer Core MCP, then CLI, then Desktop's manual import. Installation, import, Fork and execution are separate user decisions.
 
-Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
+Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Verified \`lifetime\` shows Open-Science App sessions (\`apps\`), persistent running (\`explicit\`), and whether shutdown is in progress (\`stopping\`); \`unknown\` means those facts are unconfirmed. Check active work separately. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
 
@@ -1612,7 +1612,7 @@ const definitions = [
   localCapability(
     'get_service_status',
     'discovery',
-    'Read the selected local Profile service status without starting or waking the backend. Returns running, stopped, or unconfirmed with the observed instance identity.',
+    'Read the selected local Profile service status without waking it. Returns the observed instance and, when confirmed, lifetime.apps (App sessions), lifetime.explicit (persistent running), and lifetime.stopping. An unknown lifetime does not establish whether any Apps are attached.',
     z.strictObject({}),
     readOnly,
     (_args, context) => getServiceStatus({ configRoot: context.configRoot, signal: context.signal })

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import { findServiceState, readWebToken } from './config-root.mjs'
+import { requestServiceLifetime } from './runtime-control.mjs'
 
 const isAlive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -72,10 +73,28 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
 
   try {
     const bootstrap = await checkHealth(state, { fetch, signal })
+    const owner = await requestServiceLifetime(state.configRoot, 'status', fetch, signal).catch(
+      () => undefined
+    )
+    signal?.throwIfAborted()
+    const lifetime = owner?.lifetime
+    const lifetimeMatches =
+      lifetime &&
+      owner.pid === instance.pid &&
+      (instance.generation === undefined || instance.generation === lifetime.generation)
     return {
       status: 'running',
       profile: state.configRoot,
       instance,
+      lifetime: lifetimeMatches
+        ? {
+            version: lifetime.version,
+            generation: lifetime.generation,
+            apps: lifetime.apps,
+            explicit: lifetime.explicit,
+            stopping: lifetime.stopping
+          }
+        : 'unknown',
       ...(typeof bootstrap?.version === 'string' ? { version: bootstrap.version } : {}),
       ...(Array.isArray(bootstrap?.taskCapabilities)
         ? { taskCapabilities: bootstrap.taskCapabilities }
@@ -86,6 +105,7 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
       status: 'unconfirmed',
       profile: state.configRoot,
       instance,
+      lifetime: 'unknown',
       reason: 'process_unreachable',
       message: error instanceof Error ? error.message : String(error),
       next: [{ action: 'get_service_status' }]

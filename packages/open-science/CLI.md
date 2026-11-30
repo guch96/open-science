@@ -1460,6 +1460,11 @@ For a source checkout, use `node` as the command and put the absolute path to
 If startup fails, check the selected profile's status and startup log. Tool names use lowercase
 `snake_case`; argument names use `camelCase`. Choose explicit resource IDs returned by Open-Science.
 
+On a running instance, `get_service_status` reports the verified `lifetime` when available.
+`apps` counts connected Open-Science App sessions, `explicit` indicates persistent running, and
+`stopping` indicates shutdown in progress. A `lifetime` of `"unknown"` leaves those facts
+unconfirmed. Check active work separately before relaying a stop request.
+
 ### Discover capabilities
 
 Use MCP `list_capabilities` (optional `group` and `checkService`) and `describe_capability` (`name`),

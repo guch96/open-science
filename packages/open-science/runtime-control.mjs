@@ -240,7 +240,8 @@ const validLifetime = (lifetime, generation) =>
 export async function requestServiceLifetime(
   configRoot,
   operation = 'status',
-  fetch = globalThis.fetch
+  fetch = globalThis.fetch,
+  signal
 ) {
   let record
   try {
@@ -268,10 +269,11 @@ export async function requestServiceLifetime(
     'x-open-science-runtime-generation': record.generation
   }
   const invoke = async (path, method) => {
+    const timeout = AbortSignal.timeout(5000)
     const response = await fetch(`http://127.0.0.1:${record.port}${path}`, {
       method,
       headers,
-      signal: AbortSignal.timeout(5000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'error'
     })
     if (!response.ok)

@@ -692,6 +692,48 @@ async function resourceAgents(
   }
 }
 
+it('reports OpenScience App holds and persistent running through real Core stdio', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const lifetime = { version: 1, generation, apps: 1, explicit: false, stopping: false }
+  const agent = await resourceAgents((request, response) => {
+    expect(request.url).toBe('/owner')
+    expect(request.method).toBe('GET')
+    expect(request.headers['x-open-science-runtime-generation']).toBe(ownerGeneration)
+    response.end(
+      JSON.stringify({
+        pid: process.pid,
+        generation: ownerGeneration,
+        desktopGeneration: generation,
+        lifetime,
+        startupOptions: {
+          configRoot: agent.profile,
+          dataRoot: agent.profile,
+          profilePath: agent.profile,
+          host: '127.0.0.1',
+          port: 0,
+          credentialStore: 'os'
+        }
+      })
+    )
+  })
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation, version: '1.3.5' }
+    })
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const status = await core.callTool({ name: 'get_service_status', arguments: {} })
+  expect(status.structuredContent).toMatchObject({ result: { status: 'running', lifetime } })
+  expect(await agent.cli('get_service_status')).toEqual(status.structuredContent)
+})
+
 it('binds exact uploaded versions on a research submission through CLI and MCP', async () => {
   const seen: unknown[] = []
   const args = {

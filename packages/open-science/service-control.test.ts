@@ -61,7 +61,62 @@ it('reports a running authenticated instance without changing service state', as
     status: 'running',
     profile: root,
     instance: { pid: process.pid, port: 43123, generation: 'generation-1' },
-    version: '1.3.6'
+    version: '1.3.6',
+    lifetime: 'unknown'
+  })
+})
+
+it('reports authenticated App holds and persistent running for the observed instance', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const serviceGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const root = await profile({ pid: process.pid, port: 43123, startedAt: '2026-01-01T00:00:00Z' })
+  await writeFile(
+    join(root, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port: 43124,
+      generation,
+      desktop: { generation: serviceGeneration, version: '1.3.5' }
+    })
+  )
+  const lifetime = {
+    version: 1,
+    generation: serviceGeneration,
+    apps: 1,
+    explicit: false,
+    stopping: false
+  }
+  let ownerPid = process.pid
+  const fetch = vi.fn(async (url: string) => {
+    if (new URL(url).pathname === '/api/bootstrap') return Response.json({ configRoot: root })
+    return Response.json({
+      pid: ownerPid,
+      generation,
+      desktopGeneration: serviceGeneration,
+      startupOptions: {
+        configRoot: root,
+        dataRoot: root,
+        profilePath: root,
+        host: '127.0.0.1',
+        port: 0,
+        credentialStore: 'os'
+      },
+      lifetime
+    })
+  })
+  await expect(getServiceStatus({ configRoot: root, fetch })).resolves.toMatchObject({
+    status: 'running',
+    lifetime
+  })
+  expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/api/bootstrap',
+    '/owner'
+  ])
+  ownerPid += 1
+  await expect(getServiceStatus({ configRoot: root, fetch })).resolves.toMatchObject({
+    status: 'running',
+    lifetime: 'unknown'
   })
 })
 
