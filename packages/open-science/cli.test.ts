@@ -46,6 +46,62 @@ const running = { id: 'run-1', sessionId: 'session-1', status: 'running' }
 const artifactList = (): Promise<Array<{ id: string; name: string }>> =>
   Promise.resolve([{ id: 'artifact-1', name: 'report.md' }])
 
+it.each([
+  { stage: 'recorded', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_changed', json: false },
+  { stage: 'recorded', code: 'host_key_unknown', json: true },
+  { stage: 'submitted', code: 'host_key_changed', json: true }
+])(
+  'reports the password handoff failure after $stage ($code, json=$json)',
+  async ({ stage, code, json }) => {
+    const failure = { handoffId: 'handoff-1', action: 'create', status: 'failed', errorCode: code }
+    const getComputeHostPasswordHandoff = vi.fn(async () =>
+      stage === 'recorded' ? failure : { ...failure, status: 'pending', errorCode: undefined }
+    )
+    const submitComputeHostPassword = vi.fn(async () => failure)
+    const readComputePassword = vi.fn(async () => 'synthetic test password')
+    const log = vi.fn()
+    const warn = vi.fn()
+    const setExitCode = vi.fn()
+    await runTaskCommand(
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        failure.handoffId,
+        ...(json ? ['--json'] : [])
+      ]),
+      {
+        connect: vi.fn(async () => ({ getComputeHostPasswordHandoff, submitComputeHostPassword })),
+        stdinIsTTY: stage === 'submitted',
+        stderrIsTTY: stage === 'submitted',
+        readComputePassword,
+        log,
+        warn,
+        setExitCode
+      }
+    )
+    expect(setExitCode).toHaveBeenCalledWith(1)
+    expect(getComputeHostPasswordHandoff).toHaveBeenCalledOnce()
+    expect(submitComputeHostPassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    expect(readComputePassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    if (json) {
+      expect(JSON.parse(log.mock.calls[0][0])).toEqual(failure)
+      expect(warn).not.toHaveBeenCalled()
+    } else {
+      const message = warn.mock.calls.flat().join(' ')
+      expect(message).toContain(code)
+      expect(message).toContain('SHA-256 fingerprint')
+      expect(message).toContain('trusted')
+      expect(message).toContain('new handoff')
+      if (code === 'host_key_changed') expect(message).toContain('key rotation')
+      expect(message).not.toContain('synthetic test password')
+    }
+  }
+)
+
 it('uploads a file with an explicit Session and retained request ID', async () => {
   const uploadProjectFile = vi.fn(async () => ({
     status: 'completed',

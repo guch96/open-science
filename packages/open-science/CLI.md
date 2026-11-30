@@ -1295,6 +1295,13 @@ Run the returned `open-science compute host set-password --handoff-id <handoff-i
 with its Profile in a TTY, then query the same handoff. Passwords are entered at the hidden
 TTY prompt.
 
+A failed handoff exits with code 1 and reports its error code. Use `--json` to read the same
+structured receipt. With `host_key_unknown`, get the SHA-256 fingerprint of the offered
+key type from a trusted server console or administrator. Compare it against the fingerprint
+shown by interactive SSH using the same address or alias and port. Confirm it only if it matches.
+With `host_key_changed`, verify the rotation before updating the saved host key. Request a new
+handoff after resolving the cause. A previous failed handoff returns its recorded failure.
+
 ## Connector management
 
 Connector commands use the running backend and the same saved Settings as the desktop and web UI.

@@ -1496,6 +1496,8 @@ const TASK_DEPS = {
   log: (...args) => console.log(...args),
   warn: (...args) => console.warn(...args),
   stdinIsTTY: process.stdin.isTTY,
+  stderrIsTTY: process.stderr.isTTY,
+  readComputePassword: (target) => readComputePassword(target),
   setExitCode: (code) => {
     process.exitCode = code
   },
@@ -1530,6 +1532,36 @@ const outputValue = (value, options, deps) => {
             .filter(Boolean)
             .join('\t') || JSON.stringify(value)
     )
+  }
+}
+
+const outputComputePasswordHandoff = (handoff, options, deps) => {
+  if (handoff.status !== 'failed') {
+    outputValue(handoff, options, deps)
+    return
+  }
+  deps.setExitCode(1)
+  if (options.json || options.jsonl) {
+    outputValue(handoff, options, deps)
+    return
+  }
+  const code = /^[a-z][a-z0-9_]{1,63}$/u.test(handoff.errorCode ?? '')
+    ? handoff.errorCode
+    : 'request_failed'
+  deps.warn(`SSH password handoff failed (${code}).`)
+  if (code === 'host_key_unknown' || code === 'host_key_changed') {
+    if (code === 'host_key_changed') {
+      deps.warn(
+        'The SSH host key has changed. Confirm the key rotation with the server administrator before updating known_hosts.'
+      )
+    }
+    deps.warn(
+      'Get the expected SHA-256 fingerprint for the offered key type from a trusted server console or administrator. Compare it with the fingerprint shown by SSH in your terminal for the same address or alias and port. Confirm trust only if they match, then request a new handoff.'
+    )
+  } else if (code === 'authentication_failed') {
+    deps.warn('Verify the SSH username and password, then request a new handoff.')
+  } else {
+    deps.warn('Check the cause before requesting a new handoff. This handoff has already failed.')
   }
 }
 
@@ -1954,25 +1986,25 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     }
     if (action === 'set-password') {
       if (!options.handoffId) throw new CliUsageError('--handoff-id is required.')
-      if (!deps.stdinIsTTY || !process.stderr.isTTY)
+      const handoff = await client.getComputeHostPasswordHandoff(options.handoffId)
+      if (handoff.status === 'completed' || handoff.status === 'failed') {
+        outputComputePasswordHandoff(handoff, options, deps)
+        return
+      }
+      if (!deps.stdinIsTTY || !deps.stderrIsTTY)
         throw new CliUsageError(
           'Run compute host set-password in an interactive terminal so the password can be entered without echo.'
         )
-      const handoff = await client.getComputeHostPasswordHandoff(options.handoffId)
-      if (handoff.status === 'completed' || handoff.status === 'failed') {
-        outputValue(handoff, options, deps)
-        return
-      }
       const passwordRequired =
         handoff.action !== 'change' || handoff.authenticationMode === 'password'
       const password = passwordRequired
-        ? await readComputePassword({
+        ? await deps.readComputePassword({
             profile: client.configRoot ?? options.configRoot,
             providerId: handoff.providerId ?? handoff.sshAlias
           })
         : undefined
       if (passwordRequired && !password) throw new CliUsageError('SSH password cannot be empty.')
-      outputValue(
+      outputComputePasswordHandoff(
         await client.submitComputeHostPassword(options.handoffId, password),
         options,
         deps
