@@ -1299,8 +1299,16 @@ A failed handoff exits with code 1 and reports its error code. Use `--json` to r
 structured receipt. With `host_key_unknown`, get the SHA-256 fingerprint of the offered
 key type from a trusted server console or administrator. Compare it against the fingerprint
 shown by interactive SSH using the same address or alias and port. Confirm it only if it matches.
-With `host_key_changed`, verify the rotation before updating the saved host key. Request a new
-handoff after resolving the cause. A previous failed handoff returns its recorded failure.
+With `host_key_changed`, verify the rotation before updating the saved host key. When the handoff
+has the target alias and port, CLI prints a terminal command that checks the key without attempting
+password login. Request a new handoff after resolving the cause. A previous failed handoff returns
+its recorded failure.
+
+For either host-key error, MCP `get_compute_host_password_handoff` and `test_compute_host` return
+`next` with a user-owned `verify_ssh_host_key` action, fingerprint instructions, and the follow-up
+tool. If the target is not available in the result, find it with `list_compute_hosts`. Present the
+instructions and wait for the user to confirm the fingerprint and trust before following
+`afterVerification`. Preserve the server's host-key checking and the user's trusted keys.
 
 ## Connector management
 

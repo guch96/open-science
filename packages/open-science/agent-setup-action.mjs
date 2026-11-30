@@ -90,6 +90,71 @@ export const providerTerminalAction = (
   }
 }
 
+export const computeHostKeyRecovery = (
+  code,
+  { sshAlias, username, port, providerId } = {},
+  { afterVerification }
+) => {
+  if (code !== 'host_key_unknown' && code !== 'host_key_changed') return undefined
+  const instructions = [
+    ...(code === 'host_key_changed'
+      ? ['Confirm the key rotation with the server administrator before updating known_hosts.']
+      : []),
+    'Get the expected SHA-256 fingerprint for the offered key type from a trusted server console or administrator.',
+    'Compare it with the fingerprint shown by SSH in your terminal for the same address or alias and port. Confirm trust only if they match.'
+  ]
+  // Only build a copyable command from known, shell-safe target fields. Retain the alias so
+  // OpenSSH uses the same Host entry, including HostKeyAlias and UserKnownHostsFile.
+  const ssh = [
+    '-o',
+    'StrictHostKeyChecking=ask',
+    '-o',
+    'PreferredAuthentications=none',
+    '-o',
+    'ControlMaster=no',
+    '-o',
+    'ControlPath=none'
+  ]
+  const knownTarget =
+    typeof sshAlias === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u.test(sshAlias) &&
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65535 &&
+    (username === undefined ||
+      (typeof username === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,255}$/u.test(username)))
+  const terminal = knownTarget
+    ? {
+        executable: 'ssh',
+        argv: [...ssh, '-p', String(port), ...(username ? ['-l', username] : []), sshAlias]
+      }
+    : undefined
+  if (!terminal && providerId)
+    instructions.push(
+      'Find the matching host in list_compute_hosts and use its SSH alias and effective port.'
+    )
+  if (terminal)
+    instructions.push(
+      'This SSH command checks the host key without trying password authentication. Permission denied afterward is expected.'
+    )
+  instructions.push(
+    afterVerification.newHandoff
+      ? 'After the user confirms trust, request a new handoff with fresh handoffId and operationId. For an existing host, re-read its current revision.'
+      : 'After the user confirms trust, test the same Compute Host again.'
+  )
+  return {
+    code,
+    action: 'verify_ssh_host_key',
+    owner: 'user',
+    requiresUser: true,
+    retryable: false,
+    message: instructions.join(' '),
+    ...(terminal ? { terminal } : {}),
+    ...(!terminal && providerId ? { discovery: { action: 'list_compute_hosts', providerId } } : {}),
+    afterVerification
+  }
+}
+
 export const setupAction = ({ code, argv }, profile, framework, keylessKiloAvailable) => {
   const runtime = code.startsWith('runtime_')
   const prepare = runtime && framework

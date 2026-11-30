@@ -31,7 +31,11 @@ import {
   isMissingMcpDependency,
   repairMcp
 } from './mcp-repair.mjs'
-import { authenticatedSessionUrl, openBrowser } from './agent-setup-action.mjs'
+import {
+  authenticatedSessionUrl,
+  computeHostKeyRecovery,
+  openBrowser
+} from './agent-setup-action.mjs'
 import { startLaunchLogReader } from './launch-log.mjs'
 import { protectInstallationStartup } from './installation-startup.cjs'
 import {
@@ -1535,6 +1539,14 @@ const outputValue = (value, options, deps) => {
   }
 }
 
+const printComputeHostKeyRecovery = (recovery, deps) => {
+  deps.warn(recovery.message)
+  if (recovery.terminal) {
+    const { executable, argv } = recovery.terminal
+    deps.warn(`Verify in your terminal: ${[executable, ...argv].join(' ')}`)
+  }
+}
+
 const outputComputePasswordHandoff = (handoff, options, deps) => {
   if (handoff.status !== 'failed') {
     outputValue(handoff, options, deps)
@@ -1549,15 +1561,11 @@ const outputComputePasswordHandoff = (handoff, options, deps) => {
     ? handoff.errorCode
     : 'request_failed'
   deps.warn(`SSH password handoff failed (${code}).`)
-  if (code === 'host_key_unknown' || code === 'host_key_changed') {
-    if (code === 'host_key_changed') {
-      deps.warn(
-        'The SSH host key has changed. Confirm the key rotation with the server administrator before updating known_hosts.'
-      )
-    }
-    deps.warn(
-      'Get the expected SHA-256 fingerprint for the offered key type from a trusted server console or administrator. Compare it with the fingerprint shown by SSH in your terminal for the same address or alias and port. Confirm trust only if they match, then request a new handoff.'
-    )
+  const recovery = computeHostKeyRecovery(code, handoff, {
+    afterVerification: { action: 'set_compute_host_password', newHandoff: true }
+  })
+  if (recovery) {
+    printComputeHostKeyRecovery(recovery, deps)
   } else if (code === 'authentication_failed') {
     deps.warn('Verify the SSH username and password, then request a new handoff.')
   } else {
@@ -1975,13 +1983,17 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     }
     if (action === 'test' || action === 'remove') {
       if (!options.providerId) throw new CliUsageError('--provider-id is required.')
-      outputValue(
-        await call(action === 'test' ? 'test_compute_host' : 'remove_compute_host', {
-          providerId: options.providerId
-        }),
-        options,
-        deps
-      )
+      const result = await call(action === 'test' ? 'test_compute_host' : 'remove_compute_host', {
+        providerId: options.providerId
+      })
+      const recovery = result.next?.find(({ action }) => action === 'verify_ssh_host_key')
+      if (recovery) deps.setExitCode(1)
+      if (recovery && !options.json && !options.jsonl) {
+        deps.warn(`SSH connection test failed (${recovery.code}).`)
+        printComputeHostKeyRecovery(recovery, deps)
+      } else {
+        outputValue(result, options, deps)
+      }
       return
     }
     if (action === 'set-password') {

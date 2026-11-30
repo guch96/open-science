@@ -55,7 +55,15 @@ it.each([
 ])(
   'reports the password handoff failure after $stage ($code, json=$json)',
   async ({ stage, code, json }) => {
-    const failure = { handoffId: 'handoff-1', action: 'create', status: 'failed', errorCode: code }
+    const failure = {
+      handoffId: 'handoff-1',
+      action: 'create',
+      status: 'failed',
+      errorCode: code,
+      sshAlias: 'cluster',
+      username: 'ubuntu',
+      port: 2222
+    }
     const getComputeHostPasswordHandoff = vi.fn(async () =>
       stage === 'recorded' ? failure : { ...failure, status: 'pending', errorCode: undefined }
     )
@@ -96,6 +104,9 @@ it.each([
       expect(message).toContain('SHA-256 fingerprint')
       expect(message).toContain('trusted')
       expect(message).toContain('new handoff')
+      expect(message).toContain(
+        'ssh -o StrictHostKeyChecking=ask -o PreferredAuthentications=none -o ControlMaster=no -o ControlPath=none -p 2222 -l ubuntu cluster'
+      )
       if (code === 'host_key_changed') expect(message).toContain('key rotation')
       expect(message).not.toContain('synthetic test password')
     }

@@ -998,6 +998,89 @@ it('routes both Notebook Run lookup forms through the CLI', async () => {
   }
 })
 
+it('gives external agents user-owned SSH host-key recovery for a handoff and a probe', async () => {
+  const handoffId = '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115'
+  const providerId = 'ssh:cluster'
+  const handoff = {
+    action: 'create',
+    status: 'failed',
+    errorCode: 'host_key_unknown',
+    handoffId,
+    sshAlias: 'cluster',
+    username: 'ubuntu',
+    port: 2222
+  }
+  const agent = await resourceAgents(
+    (request, response) => {
+      if (request.url?.endsWith('/password-handoff/' + handoffId))
+        response.end(JSON.stringify({ data: handoff }))
+      else if (request.url?.endsWith('/ssh%3Acluster/test'))
+        response.end(
+          JSON.stringify({
+            data: {
+              providerId,
+              probe: { ok: false, authenticationCode: 'host_key_changed' }
+            }
+          })
+        )
+      else response.writeHead(404).end()
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const state = await core.callTool({
+    name: 'get_compute_host_password_handoff',
+    arguments: { handoffId }
+  })
+  const result = state.structuredContent?.result as Record<string, unknown>
+  expect(result).toMatchObject({
+    ...handoff,
+    next: [
+      {
+        action: 'verify_ssh_host_key',
+        owner: 'user',
+        requiresUser: true,
+        retryable: false,
+        message: expect.stringContaining('trusted'),
+        terminal: {
+          executable: 'ssh',
+          argv: [
+            '-o',
+            'StrictHostKeyChecking=ask',
+            '-o',
+            'PreferredAuthentications=none',
+            '-o',
+            'ControlMaster=no',
+            '-o',
+            'ControlPath=none',
+            '-p',
+            '2222',
+            '-l',
+            'ubuntu',
+            'cluster'
+          ]
+        },
+        afterVerification: { action: 'set_compute_host_password', newHandoff: true }
+      }
+    ]
+  })
+  const probe = await core.callTool({ name: 'test_compute_host', arguments: { providerId } })
+  expect(probe.structuredContent?.result).toMatchObject({
+    next: [
+      {
+        code: 'host_key_changed',
+        owner: 'user',
+        message: expect.stringContaining('rotation'),
+        discovery: { action: 'list_compute_hosts', providerId },
+        afterVerification: { action: 'test_compute_host', arguments: { providerId } }
+      }
+    ]
+  })
+  expect((await agent.cli('get_compute_host_password_handoff', { handoffId })).result).toEqual(
+    result
+  )
+})
+
 it('checks Compute Host handoff fields by action before forwarding to the service', async () => {
   const calls: unknown[] = []
   const agent = await resourceAgents(

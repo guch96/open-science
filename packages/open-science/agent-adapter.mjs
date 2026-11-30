@@ -13,7 +13,12 @@ import {
 } from './agent-model-handoff.mjs'
 import { projectAgentNotebookReadiness, readinessActions } from './agent-notebook-readiness.mjs'
 import { getAgentPackageCapabilities } from './agent-package-capabilities.mjs'
-import { openBrowser, providerTerminalAction, setupAction } from './agent-setup-action.mjs'
+import {
+  computeHostKeyRecovery,
+  openBrowser,
+  providerTerminalAction,
+  setupAction
+} from './agent-setup-action.mjs'
 import { capabilityBelongsToMcpGroup, mcpGroupForCapability } from './agent-mcp-groups.mjs'
 import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience } from './index.mjs'
@@ -42,7 +47,7 @@ Use list_runtimes and list_providers to find the runtime, providers, and models 
 
 For model connection choices, call list_model_connection_options for the selected framework. For first-time local subscription reuse, the user must explicitly choose reuse and an exact model: Codex and Claude Code can omit providerId; CodeBuddy must choose the China or International providerId from the returned targets. Begin reuse_agent_subscription, then call import_agent_subscription with its handoffId only after that authorization. This reuses the existing subscription owner, never accepts tokens or auth paths, and validates the requested model before saving. Use activate_provider only after the user chooses activation, then query the original handoff for completed. A WorkBuddy profile or an API/gateway login is not CodeBuddy or Codex subscription proof. If login is missing, follow the same-profile model setup handoff; do not inspect or copy auth files. It reports only compatible, lastValidated non-secret candidates and the five supported methods. For reuse_agent_api_configuration, the user must name exactly one available credentialRef or apiKeyEnv; the handoff checks that reference in the local process and never treats an API Provider alone as reusable Agent configuration. Begin a user handoff with begin_model_connection_handoff and retain its handoffId; for a new API key, pass that handoffId to save_api_provider so the later Provider and activation remain linked. Query get_model_connection_handoff after the user or local terminal completes the action, and use cancel_model_connection_handoff when the user cancels. The only successful state is completed after the same Profile, Provider, model and validation evidence are observed. requested and user_action_required are pending, launch_requested only means that a page was opened, and expired or failed must not trigger a silent retry or account switch. These records never contain keys, tokens, credential contents or one-time authentication material.
 
-For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias or address and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use set_compute_host_password to prepare a Profile-bound handoff. For create, send the address or SSH alias, username and port; password authentication is implicit. For reset, use the existing providerId and expectedRevision. Supply authenticationMode only for change. Show the local CLI command, then query get_compute_host_password_handoff. The password is entered in the local TTY and never sent in MCP JSON. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
+For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias or address and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use set_compute_host_password to prepare a Profile-bound handoff. For create, send the address or SSH alias, username and port; password authentication is implicit. For reset, use the existing providerId and expectedRevision. Supply authenticationMode only for change. Show the local CLI command, then query get_compute_host_password_handoff. The password is entered in the local TTY and never sent in MCP JSON. Use test_compute_host when the user asks to check a host. On host_key_unknown or host_key_changed, follow next: show the terminal verification instructions, ask the user to verify the fingerprint independently and wait for confirmation. Do not accept a host key, change known_hosts, or relax host-key checking on behalf of the user. After confirmation, create a new password handoff for a failed handoff or recheck the same host for a failed probe. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
 
 Notebook status includes Python and R. For a general setup request, report both without picking or installing a language. Check the requested language before research. With authorization, prepare that language using prepare_notebook_environment. Generate and keep an operationId before submitting. After a timeout or disconnect, call get_notebook_environment_operation with the same language and ID. To cancel, use cancel_notebook_environment_operation with that same target and check the result. Use repair_notebook_environment only for a requested repair of the selected app-managed default environment. Recheck readiness after installation: environment setup, binding approval and Notebook execution are separate. System dependencies, isolation and memory can still block execution independently.
 
@@ -1967,15 +1972,23 @@ const definitions = [
     name: 'test_compute_host',
     group: 'setup',
     description:
-      'Connect to one configured SSH Compute Host and persist a bounded probe snapshot. Host-key confirmation and credential failures follow the local authentication service; this tool never accepts or returns a password or private key.',
+      'Connect to one configured SSH Compute Host and persist a bounded probe snapshot. On a host-key error, use next to guide the user through fingerprint verification before probing again; this tool never accepts or returns a password or private key.',
     inputSchema: computeHostId,
     annotations: { ...setupWrite, idempotentHint: true, openWorldHint: true },
     exposure: { cli: true, mcp: true },
     serviceCapability: 'compute-hosts',
-    handler: async ({ providerId }, context) =>
-      (await setupClient(context, 'compute-hosts')).testComputeHost(providerId, {
-        signal: context.signal
-      })
+    handler: async ({ providerId }, context) => {
+      const client = await setupClient(context, 'compute-hosts')
+      const result = await client.testComputeHost(providerId, { signal: context.signal })
+      const recovery = computeHostKeyRecovery(
+        result.probe?.authenticationCode,
+        { providerId },
+        {
+          afterVerification: { action: 'test_compute_host', arguments: { providerId } }
+        }
+      )
+      return recovery ? { ...result, next: [recovery] } : result
+    }
   },
   {
     name: 'remove_compute_host',
@@ -2028,15 +2041,23 @@ const definitions = [
     name: 'get_compute_host_password_handoff',
     group: 'setup',
     description:
-      'Read the secret-free status of one SSH Compute Host password handoff. It never reads or returns a password.',
+      'Read the secret-free status of one SSH Compute Host password handoff. On a host-key error, follow next and wait for the user to verify trust before creating a new handoff.',
     inputSchema: z.strictObject({ handoffId: z.string().uuid() }),
     annotations: readOnly,
     exposure: { cli: true, mcp: true },
     serviceCapability: 'compute-hosts',
-    handler: async ({ handoffId }, context) =>
-      (await setupClient(context, 'compute-hosts')).getComputeHostPasswordHandoff(handoffId, {
+    handler: async ({ handoffId }, context) => {
+      const client = await setupClient(context, 'compute-hosts')
+      const result = await client.getComputeHostPasswordHandoff(handoffId, {
         signal: context.signal
       })
+      const recovery =
+        result.status === 'failed' &&
+        computeHostKeyRecovery(result.errorCode, result, {
+          afterVerification: { action: 'set_compute_host_password', newHandoff: true }
+        })
+      return recovery ? { ...result, next: [recovery] } : result
+    }
   },
   {
     name: 'list_notebook_runtimes',
