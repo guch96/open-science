@@ -217,6 +217,7 @@ type TaskAgentCreateSessionRequest = {
 
 type TaskAgentResumeSessionRequest = {
   otelTraces?: true
+  resetContext?: true
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -652,7 +653,15 @@ const selectTaskHistoryMessages = (session: PersistedChatSession): PersistedChat
   for (const messageId of cutoffMessageIds) {
     const index = session.messages.findIndex((message) => message.id === messageId)
     // A stale recovery reference must not turn an interrupted prompt into replay history.
-    if (index < 0) return []
+    if (index < 0) {
+      // A confirmed branch change can leave a cutoff on the previous branch.
+      if (
+        session.branchContextResetRequired &&
+        session.conversationGraph?.messages.some(({ id }) => id === messageId)
+      )
+        continue
+      return []
+    }
     cutoffIndex = Math.min(cutoffIndex, index)
   }
 
@@ -2448,11 +2457,13 @@ class TaskRunner {
     if (existing && request.computeHostIds !== undefined && !request.otelTraces) {
       existing = await this.dependencies.computePreferences.set(existing.id, request.computeHostIds)
     }
+    const branchContextReset = existing?.branchContextResetRequired === true
     let sessionInfo: TaskAgentSession
 
     if (existing) {
       const attachedSessionIds = await this.dependencies.agent.listAttachedSessionIds()
       if (
+        !branchContextReset &&
         attachedSessionIds.includes(existing.id) &&
         !existing.agentConfiguration &&
         !existing.agentBackendId
@@ -2477,6 +2488,7 @@ class TaskRunner {
       } else {
         sessionInfo = await this.dependencies.agent.resumeSession({
           ...(request.otelTraces ? { otelTraces: true } : {}),
+          ...(branchContextReset ? { resetContext: true } : {}),
           sessionId: existing.id,
           cwd: existing.cwd,
           projectId: project.id,
@@ -2533,7 +2545,8 @@ class TaskRunner {
       const providerContinuityToken = sessionInfo.providerContinuityToken
       const agentConfiguration = sessionInfo.agentConfiguration ?? existing.agentConfiguration
       const persistedPermissionProfile = request.permissionProfile ?? existing.permissionProfile
-      const needsHistoryReplay = sessionInfo.contextReset === true && !existing.pendingHistoryReplay
+      const reset = branchContextReset || sessionInfo.contextReset === true
+      const needsHistoryReplay = reset && !existing.pendingHistoryReplay
       const setupChanged =
         cwd !== existing.cwd ||
         persistedPermissionProfile !== existing.permissionProfile ||
@@ -2546,7 +2559,10 @@ class TaskRunner {
       if (setupChanged) {
         // Provider resume has already happened, even if prompt admission later rejects.
         // Persist only its binding onto the latest Session under the existing write queue.
-        existing = await this.dependencies.sessions.bindSession({
+        const selected =
+          existing.conversationGraph ??
+          materializeSessionConversationGraph(existing).conversationGraph
+        const bound = await this.dependencies.sessions.bindSession({
           session: {
             id: existing.id,
             projectId: existing.projectId,
@@ -2559,8 +2575,21 @@ class TaskRunner {
             agentConfiguration,
             updatedAt: now
           },
-          contextReset: sessionInfo.contextReset === true
+          contextReset: reset
         })
+        const current =
+          bound.conversationGraph ?? materializeSessionConversationGraph(bound).conversationGraph
+        if (
+          current.activeFrameId !== selected.activeFrameId ||
+          current.frames.find(({ id }) => id === current.activeFrameId)?.activeBranchId !==
+            selected.frames.find(({ id }) => id === selected.activeFrameId)?.activeBranchId
+        ) {
+          throw new TaskRunnerError(
+            'session_branch_conflict',
+            'The active conversation branch changed before Task prompt admission.'
+          )
+        }
+        existing = bound
       }
     }
 
@@ -2629,7 +2658,9 @@ class TaskRunner {
       delete session.resumeRecovery
     }
 
-    const contextReset = Boolean(sessionInfo.contextReset || existing?.pendingHistoryReplay)
+    const contextReset = Boolean(
+      branchContextReset || sessionInfo.contextReset || existing?.pendingHistoryReplay
+    )
     let sessionToCommit = session
     if (existing) {
       const currentGraph = materializeSessionConversationGraph(existing).conversationGraph

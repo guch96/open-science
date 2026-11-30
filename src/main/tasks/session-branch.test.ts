@@ -80,7 +80,10 @@ it('switches an idle writable Session and projects the selected branch', async (
     async () => session,
     async (next, options) => {
       saved.push(next)
-      expect(options).toEqual({ expectedRevision: 3 })
+      expect(options).toMatchObject({
+        expectedRevision: 3,
+        conversationCommands: [{ kind: 'select-branch', branchId: 'alternate' }]
+      })
       return { ...next, revision: 4 }
     },
     () => false,
@@ -102,6 +105,19 @@ it('switches an idle writable Session and projects the selected branch', async (
   expect(saved[0].branchContextResetRequired).toBe(true)
   expect(saved[0].filesRevision).toBe(1)
   expect(saved[0].updatedAt).toBe(100)
+})
+
+it('reports a conflict if the saved Session still has the previous active branch', async () => {
+  const session = createSession()
+  await expect(
+    switchSessionBranch(
+      async () => session,
+      async () => ({ ...session, revision: 4 }),
+      () => false,
+      () => 100,
+      requestFor(session, 'alternate')
+    )
+  ).rejects.toMatchObject({ code: 'session_revision_conflict' })
 })
 
 it.each([

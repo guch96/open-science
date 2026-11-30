@@ -1,10 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
-  activateConversationBranch,
-  projectConversationMessage,
-  resolveActiveConversationActivities,
-  resolveActiveConversationMessages
-} from '../../shared/conversation-graph'
+  applySessionConversationCommands,
+  type SessionConversationCommand
+} from '../../shared/session-conversation-command'
 import {
   materializeSessionConversationGraph,
   type PersistedChatSession,
@@ -121,23 +120,21 @@ export const switchSessionBranch = async (
   }
   if (target.id === previous.id) return projectResult(request, actualRevision, false)
 
-  const activated = activateConversationBranch(graph, target.id)
-  const next: PersistedChatSession = {
-    ...materialized,
-    conversationGraph: activated,
-    messages: resolveActiveConversationMessages(activated).map(projectConversationMessage),
-    ...resolveActiveConversationActivities(activated),
-    status: 'idle',
-    activeRun: undefined,
-    error: undefined,
-    failure: undefined,
-    branchContextResetRequired: true,
-    filesRevision: (session.filesRevision ?? 0) + 1,
-    updatedAt: Math.max(session.updatedAt + 1, now())
-  }
+  const conversationCommands: SessionConversationCommand[] = [
+    {
+      id: randomUUID(),
+      kind: 'select-branch',
+      branchId: target.id,
+      previousBranchId: previous.id,
+      timestamp: Math.max(session.updatedAt + 1, now())
+    }
+  ]
+  // Older Sessions still use the submitted projection. Main-owned transcripts apply the command
+  // to their own graph instead of trusting a whole-Session snapshot from the Task adapter.
+  const next = applySessionConversationCommands(materialized, conversationCommands)
   let persisted: PersistedChatSession
   try {
-    persisted = await save(next, { expectedRevision: actualRevision })
+    persisted = await save(next, { expectedRevision: actualRevision, conversationCommands })
   } catch (error) {
     const code =
       typeof error === 'object' && error !== null && 'code' in error
@@ -148,5 +145,17 @@ export const switchSessionBranch = async (
     }
     throw error
   }
-  return projectResult(request, persisted.revision ?? actualRevision + 1, true)
+  const savedGraph = materializeSessionConversationGraph(persisted).conversationGraph
+  const savedRevision = persisted.revision ?? 0
+  if (
+    savedGraph.activeFrameId !== frame.id ||
+    savedGraph.frames.find(({ id }) => id === frame.id)?.activeBranchId !== target.id ||
+    savedRevision <= actualRevision
+  ) {
+    throw new TaskRunnerError(
+      'session_revision_conflict',
+      'The selected Session branch was not saved.'
+    )
+  }
+  return projectResult(request, savedRevision, true)
 }
