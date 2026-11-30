@@ -1544,7 +1544,8 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 | `list_citation_styles`                  | List citation styles available for formatting                              |
 | `format_references`                     | Format records as citations with BibTeX/RIS exports                        |
 | `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it                    |
-| `import_literature`                     | Preview, then commit a BibTeX/RIS/NBIB or item import                      |
+| `preview_literature_import`             | Preview a BibTeX/RIS/NBIB or item import without saving                    |
+| `import_literature`                     | Commit confirmed records and optionally link them to a Project             |
 | `create_literature_item`                | Add one record from a DOI/PMID/PMCID/arXiv identifier                      |
 | `update_project_literature`             | Link or unlink records and a project                                       |
 | `create_literature_collection`          | Create a collection                                                        |
@@ -1666,8 +1667,11 @@ version and revision. Notebook continuation and sensitive export each need a spe
 
 `search_literature` defaults to 20 records per page and accepts a `limit` from 1 to 100.
 `format_references` defaults to `en-US`. `get_reference_metadata` and `create_literature_item` contact external registries
-through the service, so they are marked open-world. `import_literature` takes reference text or
-item objects in the call, not a file path; call it with `mode: "preview"` before `"commit"`. If
+through the service, so they are marked open-world. Use `preview_literature_import` (or
+`open-science tools call preview_literature_import --json`) with reference text or item objects.
+After the user confirms, send the same source with `mode: "commit"` to `import_literature` and
+include `projectId` if they requested a Project link. Legacy `mode: "preview"` is also supported
+without destination fields. If
 its Project link fails after commit, the error includes `itemIds`; link them with
 `update_project_literature` rather than repeating the import. Literature writes never delete
 records permanently: `set_literature_lifecycle` with `deleted` moves them to the trash.

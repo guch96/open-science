@@ -986,45 +986,53 @@ registerResource(
   { ...read, openWorldHint: true },
   (client, args, options) => client.getReferenceMetadata(args.identifier, options)
 )
+const literatureImportSource = {
+  content: z.string().min(1).describe('BibTeX, RIS or NBIB reference text.').optional(),
+  items: z
+    .array(z.record(z.string(), z.unknown()))
+    .min(1)
+    .max(1000)
+    .describe('Item objects in the get_literature_item "item" shape.')
+    .optional(),
+  selectedItemIndexes: z.array(z.number().int().nonnegative()).min(1).max(1000).optional()
+}
+const requireLiteratureImportSource = (request, context) => {
+  if ((request.content === undefined) === (request.items === undefined))
+    context.addIssue({ code: 'custom', message: 'Provide exactly one of content or items.' })
+}
+registerResource(
+  'preview_literature_import',
+  'literature',
+  'Use this read-only tool first to preview the entries, duplicates and warnings in BibTeX, RIS, NBIB or Literature item objects. Pass reference text or items only, even when working in a Project. After the user confirms, use import_literature with mode "commit", the same source and the requested projectId.',
+  literatureImportSource,
+  read,
+  (client, request, options) => client.importLiterature({ mode: 'preview', ...request }, options),
+  requireLiteratureImportSource
+)
 registerResource(
   'import_literature',
   'literature',
-  'Import BibTeX, RIS or NBIB text, or item objects, into the Literature library. Call with mode "preview" first to inspect entries, duplicates and warnings without saving; then call "commit" with the same source. duplicatePolicy defaults to reuse. Optionally add committed records to a collection and link them to a project.',
-  {
-    mode: z.enum(['preview', 'commit']),
-    content: z.string().min(1).optional(),
-    items: z
-      .array(z.record(z.string(), z.unknown()))
-      .min(1)
-      .max(1000)
-      .describe('Item objects in the get_literature_item "item" shape.')
-      .optional(),
-    selectedItemIndexes: z.array(z.number().int().nonnegative()).min(1).max(1000).optional(),
-    duplicatePolicy: z
-      .enum(['reuse', 'separate', 'fill-missing'])
-      .describe('Commit only; defaults to reuse.')
-      .optional(),
-    collectionId: collectionId.optional(),
-    projectId: projectId.optional()
-  },
+  'Commit a Literature import after the user confirms the preview from preview_literature_import. Use mode "commit", the same source and projectId only if the user wants the committed items linked to that Project. duplicatePolicy defaults to reuse. Legacy mode "preview" accepts only the source and optional selectedItemIndexes. For a preview-only request use preview_literature_import.',
+  z.discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('preview'),
+      ...literatureImportSource
+    }),
+    z.strictObject({
+      mode: z.literal('commit'),
+      ...literatureImportSource,
+      duplicatePolicy: z.enum(['reuse', 'separate', 'fill-missing']).optional(),
+      collectionId: collectionId.optional(),
+      projectId: projectId.describe('Project to link after a confirmed commit.').optional()
+    })
+  ]),
   libraryAdd,
   (client, request, options) =>
     client.importLiterature(
       request.mode === 'commit' ? { duplicatePolicy: 'reuse', ...request } : request,
       options
     ),
-  (request, context) => {
-    if ((request.content === undefined) === (request.items === undefined))
-      context.addIssue({ code: 'custom', message: 'Provide exactly one of content or items.' })
-    if (
-      request.mode === 'preview' &&
-      (request.duplicatePolicy || request.collectionId || request.projectId)
-    )
-      context.addIssue({
-        code: 'custom',
-        message: 'Preview does not accept import destinations.'
-      })
-  }
+  requireLiteratureImportSource
 )
 registerResource(
   'create_literature_item',

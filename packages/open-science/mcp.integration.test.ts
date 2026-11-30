@@ -229,6 +229,64 @@ it.skipIf(process.platform === 'win32')(
   }
 )
 
+it('offers a destination-free Literature preview and links only the confirmed import', async () => {
+  const commands: Array<{ url?: string; args: unknown }> = []
+  const entry = { item: { title: 'Fixture' } }
+  const content = '@article{fixture,title={Fixture}}'
+  const agent = await resourceAgents(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    commands.push({ url: request.url, args: body.args })
+    const result =
+      request.url === '/rpc/literature%3Aimport-records'
+        ? {
+            entries: [entry],
+            ...(body.args[0].mode === 'commit' ? { imported: { itemIds: ['i1'] } } : {})
+          }
+        : { projectId: 'p1', itemIds: ['i1'], included: true }
+    response.end(JSON.stringify({ ok: true, result }))
+  })
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const preview = (await literature.listTools()).tools.find(
+    ({ name }) => name === 'preview_literature_import'
+  )
+  expect(preview?.annotations?.readOnlyHint).toBe(true)
+  expect(preview?.inputSchema.properties).not.toHaveProperty('projectId')
+  for (const other of [core, research])
+    expect((await other.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'preview_literature_import'
+    )
+  const malformed = await literature.callTool({
+    name: 'preview_literature_import',
+    arguments: { content, projectId: 'p1' }
+  })
+  expect(malformed.isError).toBe(true)
+  expect(commands).toHaveLength(0)
+  const result = await literature.callTool({
+    name: 'preview_literature_import',
+    arguments: { content }
+  })
+  expect(result.structuredContent).toEqual({ result: { entries: [entry] } })
+  expect(commands).toEqual([
+    { url: '/rpc/literature%3Aimport-records', args: [{ mode: 'preview', content }] }
+  ])
+  const committed = await literature.callTool({
+    name: 'import_literature',
+    arguments: { mode: 'commit', content, projectId: 'p1' }
+  })
+  expect(committed.structuredContent).toMatchObject({ result: { imported: { itemIds: ['i1'] } } })
+  expect(commands.slice(1)).toMatchObject([
+    {
+      url: '/rpc/literature%3Aimport-records',
+      args: [{ mode: 'commit', content, duplicatePolicy: 'reuse' }]
+    },
+    { url: '/rpc/literature%3Atransact' }
+  ])
+})
+
 it('waits for grouped registration before the first setup call', async () => {
   const agent = await resourceAgents((request, response) => {
     if (request.url === '/api/v1/doctor') {

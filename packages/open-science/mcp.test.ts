@@ -1254,6 +1254,12 @@ const rpcCases = [
     'literature:format-references',
     [{ itemIds: ['i1'], styleId: 'apa', locale: 'en-US' }]
   ],
+  [
+    'preview_literature_import',
+    { content: '@article{a}' },
+    'literature:import-records',
+    [{ mode: 'preview', content: '@article{a}' }]
+  ],
   ['get_reference_metadata', { identifier: 'pmid:123' }, 'literature:lookup-metadata', ['pmid:123']]
 ] as const
 
@@ -1507,6 +1513,8 @@ describe('research MCP tools', () => {
     ['start_run', { projectId: 'p1', prompt: 'Go', permissionProfile: 'unknown' }],
     ['search_literature', { limit: 101 }],
     ['format_references', { itemIds: [], styleId: 'apa' }],
+    ['preview_literature_import', { content: 'x', projectId: 'p1' }],
+    ['preview_literature_import', {}],
     ['import_literature', { mode: 'commit' }],
     ['import_literature', { mode: 'preview', content: 'x', projectId: 'p1' }],
     ['set_literature_lifecycle', { itemIds: ['i1'], state: 'purged' }],
