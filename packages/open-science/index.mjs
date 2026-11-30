@@ -721,7 +721,19 @@ export class OpenScienceClient {
     )
   }
 
-  getPackageOperation(options) {
+  async getPackageOperation({ operationId, correlationId, ...options } = {}) {
+    if (operationId || correlationId) {
+      try {
+        return await this.callRpc(
+          'sessions:package-operation',
+          [{ action: 'lookup-agent-operation', operationId, correlationId }],
+          options
+        )
+      } catch (error) {
+        if (error?.status !== 400 || error.code !== 'invalid-command-arguments') throw error
+        // Older backends can only expose their current snapshot.
+      }
+    }
     return this.callRpc('sessions:package-operation', [{ action: 'snapshot' }], options)
   }
 

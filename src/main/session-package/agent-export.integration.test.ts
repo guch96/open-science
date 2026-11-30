@@ -246,6 +246,7 @@ async function withPackageService(
   const createOwner = (): SessionPackageDesktop =>
     new SessionPackageDesktop({
       service,
+      exportReceiptProfile: root,
       translate: englishNativeTranslator,
       withDataRootWrite: (work) => work(),
       afterImport: async () => undefined
@@ -1062,7 +1063,8 @@ it('reports invalid and missing input without creating a Session through either 
 })
 
 it('exports verified archives through real CLI JSON and MCP stdio with exact operation lookup', async () => {
-  await withPackageService(async ({ root, sdk, callCli, service }) => {
+  await withPackageService(async (context) => {
+    const { root, sdk, callCli, service, restartPackageService, invokePackageRpc } = context
     const catalog = await sdk.callTool({
       name: 'list_capabilities',
       arguments: { group: 'delivery', checkService: true }
@@ -1130,6 +1132,27 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
     expect(call.isError).not.toBe(true)
     const mcpId = await check(content(call), mcpDestination)
     expect(mcpId).not.toBe(cliId)
+
+    await restartPackageService()
+    const reopened = await sdk.callTool({
+      name: 'get_package_operation',
+      arguments: { correlationId: cliResult.result.correlationId, kind: 'export' }
+    })
+    expect(content(reopened).result).toMatchObject({
+      operationId: cliId,
+      completionStatus: 'completed',
+      delivery: cliResult.result.delivery
+    })
+    const localLookup = { action: 'lookup-agent-operation', operationId: cliId } as const
+    expect((await invokePackageRpc(localLookup, 'bearer')).status).toBe(200)
+    expect((await invokePackageRpc(localLookup, 'cookie')).status).toBe(404)
+
+    const mixedIdentity = await sdk.callTool({
+      name: 'get_package_operation',
+      arguments: { operationId: mcpId, correlationId: cliResult.result.correlationId }
+    })
+    expect(content(mixedIdentity).result).toMatchObject({ completionStatus: 'unconfirmed' })
+
     const wrongSource = await sdk.callTool({
       name: 'get_package_operation',
       arguments: { operationId: mcpId, projectId: 'different-project' }
@@ -1162,7 +1185,11 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
         ).stdout
       )
     ).toMatchObject({
-      result: { operationId: cliId, completionStatus: 'unconfirmed', retryable: false }
+      result: {
+        operationId: cliId,
+        completionStatus: 'completed',
+        delivery: cliResult.result.delivery
+      }
     })
   })
 })

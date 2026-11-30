@@ -996,10 +996,13 @@ printf '%s\n' '{"correlationId":"ORIGINAL_CORRELATION_UUID","kind":"export"}' \
 ```
 
 The lookup is read-only. It can report pending or verify the package actually delivered at the
-local path, including its size and SHA-256. If the service has restarted, a newer snapshot
-replaced the original, or the file cannot be verified, expect `completionStatus: "unconfirmed"`.
-Keep the original references and check the destination; do not repeat the export automatically.
-Package operations do not offer the durable receipts that research submissions provide.
+local path, including its size and SHA-256. A completed export has a durable receipt in its Profile.
+It remains queryable by its original ID
+after another package operation or a backend restart. The CLI/MCP rechecks the destination file
+against the receipt before returning `delivery.status: "verified"`.
+Keep the original references and check the destination if the result is unconfirmed.
+Do not repeat the export automatically. Pending exports, imports, and Forks still rely on live
+operation state for this lookup.
 If the package contains flagged content, the CLI/MCP export reports `package_sensitive_content`,
 `requiresUser: true` and `completionStatus: "pending"`. Nothing has been published. Read
 `sensitiveExportReview` from the original operation and present the redacted findings, file

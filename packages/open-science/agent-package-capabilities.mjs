@@ -158,7 +158,11 @@ async function packageStatus(snapshot, expected, signal) {
   if (busy(snapshot)) {
     return { ...status, completionStatus: 'pending', next: [lookup(reference)] }
   }
-  if (snapshot.result?.recovery || snapshot.agent.failure === 'import-unconfirmed')
+  if (
+    snapshot.result?.recovery ||
+    snapshot.agent.failure === 'import-unconfirmed' ||
+    snapshot.agent.failure === 'export-receipt-unconfirmed'
+  )
     return unconfirmed(reference)
   if (snapshot.state === 'succeeded') {
     if (snapshot.kind === 'export') {
@@ -339,7 +343,11 @@ async function waitForPackageOperation(client, snapshot, expected, signal) {
     !snapshot.sensitiveExportReview
   ) {
     await setTimeout(pollIntervalMs, undefined, { signal })
-    snapshot = await client.getPackageOperation({ signal })
+    snapshot = await client.getPackageOperation({
+      operationId: expected.operationId,
+      correlationId: expected.correlationId,
+      signal
+    })
   }
   return packageStatus(snapshot, expected, signal)
 }
@@ -727,7 +735,7 @@ export const getAgentPackageCapabilities = (AgentError) => [
     name: 'get_package_operation',
     group: 'delivery',
     description:
-      'Query a package operation by its original operationId or correlationId. Additional identity fields must match. Missing or superseded evidence yields unconfirmed and does not repeat a write.',
+      'Query a package operation by its original operationId or correlationId. Completed export receipts survive a backend restart. The destination file is rechecked and additional identity fields must match. Missing evidence yields unconfirmed and does not repeat a write.',
     inputSchema: z
       .strictObject(references)
       .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
@@ -744,7 +752,11 @@ export const getAgentPackageCapabilities = (AgentError) => [
         const client = await getClient()
         await requirePackageOperations(client, observation, AgentError)
         return await packageStatus(
-          await client.getPackageOperation({ signal: observation }),
+          await client.getPackageOperation({
+            operationId: expected.operationId,
+            correlationId: expected.correlationId,
+            signal: observation
+          }),
           expected,
           observation
         )

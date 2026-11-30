@@ -1607,7 +1607,9 @@ export class OpenScienceClient {
     correlationId: string,
     options?: RequestOptions
   ): Promise<PackageOperation>
-  getPackageOperation(options?: RequestOptions): Promise<PackageOperation | null>
+  getPackageOperation(
+    options?: RequestOptions & { operationId?: string; correlationId?: string }
+  ): Promise<PackageOperation | null>
   respondExportReview(
     request: ExportReviewDecisionRequest,
     options?: RequestOptions

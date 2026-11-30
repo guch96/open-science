@@ -2841,7 +2841,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         response.once('close', releaseDisconnectedClient)
         const operation = parsed.data.args[0] as { action?: unknown } | null | undefined
         const callerContext =
-          channel === 'sessions:package-operation' && operation?.action === 'respond-export-review'
+          channel === 'sessions:package-operation' &&
+          (operation?.action === 'respond-export-review' ||
+            operation?.action === 'lookup-agent-operation')
             ? createTaskCallerContext({
                 clientId,
                 location: externalAuthorization ? 'remote' : 'local',

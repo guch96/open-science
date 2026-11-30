@@ -3949,7 +3949,10 @@ it('runs Core package export, import, query and Fork operations through grouped 
           result: { imported: { projectId: 'p2', sessionId: 's3' } }
         }
       } else if (input.action !== 'snapshot') {
-        response.writeHead(400).end(JSON.stringify({ error: { code: 'invalid_request' } }))
+        // Older package RPC implementations only support the current snapshot.
+        response
+          .writeHead(400)
+          .end(JSON.stringify({ error: { code: 'invalid-command-arguments' } }))
         return
       }
       response.end(JSON.stringify({ ok: true, result: latest }))
