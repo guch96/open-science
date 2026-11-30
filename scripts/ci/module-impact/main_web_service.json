@@ -20,6 +20,7 @@
     "src/main/web-service/packed-web-assets.ts",
     "src/main/web-service/project-file-upload-journal.test.ts",
     "src/main/web-service/project-file-upload-journal.ts",
+    "src/main/web-service/direct-notebook-execution.ts",
     "src/main/web-service/project-file-upload.test.ts",
     "src/main/web-service/project-file-upload.ts",
     "src/main/web-service/public-task-event-stream.test.ts",

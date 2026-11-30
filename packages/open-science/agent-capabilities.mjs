@@ -422,10 +422,24 @@ registerResource(
     }
   }
 )
+const withNotebookReview = (result, { projectId, sessionId }) =>
+  result?.status === 'waiting_for_user'
+    ? {
+        ...result,
+        requiresUser: true,
+        next: {
+          action: 'get_interaction',
+          arguments: { projectId, sessionId, interactionId: result.interactionId },
+          message:
+            'Show the runtime review to the user, relay the one-time decision, then query this same requestId.'
+        }
+      }
+    : result
+
 registerResource(
   'execute_notebook',
   'research',
-  'Execute bounded Python or R code in the current writable Notebook kernel. The requestId is durable and idempotent: save it before calling, and query get_notebook_run after a timeout or disconnect. Imported read-only Sessions must be Forked first; this call never accepts a working directory or trusted provenance from the caller.',
+  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Relay the exact user decision and query get_notebook_run with the original requestId. Imported read-only Sessions must be Forked first.',
   {
     requestId,
     projectId,
@@ -446,7 +460,8 @@ registerResource(
     helperModules: z.array(id('Registered helper module ID.').max(512)).max(64).optional()
   },
   { ...write, idempotentHint: true },
-  (client, { requestId, ...input }, options) => client.executeNotebook(requestId, input, options),
+  async (client, { requestId, ...input }, options) =>
+    withNotebookReview(await client.executeNotebook(requestId, input, options), input),
   undefined,
   { serviceCapability: 'notebook-execution' }
 )
@@ -456,12 +471,15 @@ registerResource(
   'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Both forms use the same Project, Session and active Message Branch; do not submit a replacement when the result is pending or uncertain.',
   notebookRunLookup,
   read,
-  (client, args, options) =>
+  async (client, args, options) =>
     'requestId' in args
-      ? client.getNotebookRun(
-          args.requestId,
-          { projectId: args.projectId, sessionId: args.sessionId, branchId: args.branchId },
-          options
+      ? withNotebookReview(
+          await client.getNotebookRun(
+            args.requestId,
+            { projectId: args.projectId, sessionId: args.sessionId, branchId: args.branchId },
+            options
+          ),
+          args
         )
       : client.getNotebookRunDetail(args, options),
   undefined,

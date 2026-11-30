@@ -8,6 +8,7 @@ import type {
   NotebookBackgroundRunResult
 } from '../../shared/notebook'
 import { createTaskCallerContext } from '../caller-context'
+import { directNotebookApproval } from '../notebook/direct-execution-approval'
 import type { ApplicationCommandByNameDispatcher } from '../application-command-composition-contract'
 import { HeadlessTaskApi } from './task-api'
 
@@ -99,9 +100,95 @@ describe('HeadlessTaskApi Notebook execution', () => {
         background: true,
         source: 'agent',
         inputKind: 'cell'
-      })
+      }),
+      expect.any(AbortSignal)
     )
   })
+
+  it.each([true, false])(
+    'returns a first binding review and records approval=%s on the same request',
+    async (approve) => {
+      const current = session()
+      const scope = { projectId: current.projectId, sessionId: current.id }
+      const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+      const requestId = 'notebook-request-1'
+      const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
+      const executeBackground = vi.fn(async () => {
+        if (
+          !(await directNotebookApproval.getStore()?.({
+            ...scope,
+            title: 'Confirm Notebook kernel and environment',
+            rawInput: {
+              notebookRuntimeSelection: { language: 'python', runtimeId: 'fixture-python' }
+            }
+          }))
+        )
+          throw new Error('Runtime approval declined')
+        return receipt
+      })
+      const getBackgroundRun = vi.fn(async () => ({
+        receipt: { ...receipt, status: 'completed' },
+        run: { stdout: '42' }
+      }))
+      const api = new HeadlessTaskApi({
+        commands: commands(current),
+        agent: {
+          withSessionAvailable: async (
+            _project: string,
+            _session: string,
+            run: () => Promise<unknown>
+          ) => run()
+        } as never,
+        notebook: { executeBackground, getBackgroundRun } as never
+      })
+      try {
+        await api.runWithCallerContext(
+          createTaskCallerContext({ authenticatedLocalBearer: true }),
+          async () => {
+            const pending = await api.executeNotebook(requestId, input)
+            expect(pending).toMatchObject({ requestId, status: 'waiting_for_user' })
+            await expect(api.getNotebookRun({ ...scope, branchId, requestId })).resolves.toEqual(
+              pending
+            )
+            await expect(api.executeNotebook(requestId, input)).resolves.toEqual(pending)
+            await expect(
+              api.executeNotebook(requestId, { ...input, code: 'print(0)' })
+            ).rejects.toMatchObject({ code: 'submission_conflict' })
+            const [reference] = await api.listInteractions(scope)
+            expect(reference).toMatchObject({
+              owner: 'user',
+              notebookReview: { kind: 'runtime', language: 'python' }
+            })
+            const detail = await api.getInteraction(reference.id, scope)
+            expect(detail).toMatchObject({ request: { input: { runtimeId: 'fixture-python' } } })
+            const decision = {
+              optionId: reference.actions[approve ? 0 : 1],
+              expectedRevision: 0,
+              expectedBranchId: branchId,
+              expectedLanguage: 'python' as const
+            }
+            await expect(
+              api.respondPermission(reference.id, scope, { ...decision, source: 'delegated_agent' })
+            ).rejects.toMatchObject({ code: 'interaction_revision_conflict' })
+            await expect(
+              api.respondPermission(reference.id, scope, { ...decision, source: 'user_relay' })
+            ).resolves.toMatchObject({ changed: true, interaction: { state: 'responded' } })
+            await expect(
+              api.getNotebookRun({ ...scope, branchId, requestId })
+            ).resolves.toMatchObject(
+              approve
+                ? { receipt: { submissionIdentity: requestId, status: 'completed' } }
+                : { requestId, status: 'failed', code: 'notebook_review_declined' }
+            )
+            if (!approve) expect(getBackgroundRun).not.toHaveBeenCalled()
+            expect(executeBackground).toHaveBeenCalledOnce()
+          }
+        )
+      } finally {
+        await api.dispose()
+      }
+    }
+  )
 
   it('rejects read-only Sessions and branch changes before starting execution', async () => {
     const current = session({ packageOrigin: {} as never })

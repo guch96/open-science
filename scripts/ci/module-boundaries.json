@@ -2524,6 +2524,7 @@
         "src/main/web-service/application-event-projections.ts",
         "src/main/web-service/auth.ts",
         "src/main/web-service/compute-password-handoff.ts",
+        "src/main/web-service/direct-notebook-execution.ts",
         "src/main/web-service/http-server.ts",
         "src/main/web-service/index.ts",
         "src/main/web-service/internal-web-event-stream.ts",
@@ -3120,6 +3121,7 @@
     },
     "notebook_execution": {
       "sources": [
+        "src/main/notebook/direct-execution-approval.ts",
         "src/main/notebook/windows-runtime-catalog.json",
         "src/main/notebook/windows-runtime-components.ts",
         "src/main/notebook/windows-runtime-manager.ts",

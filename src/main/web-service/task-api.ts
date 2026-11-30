@@ -9,6 +9,8 @@ import type { BootstrapRequest, BootstrapResult } from '../../shared/bootstrap'
 import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { isEnvEnabled, type RuntimeEnablement } from '../../shared/notebook-runtime'
+import { DirectNotebookExecutions, directNotebookReviewPrefix } from './direct-notebook-execution'
+import type { DirectNotebookExecutionStatus } from '../../shared/notebook'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import {
@@ -685,6 +687,7 @@ class HeadlessTaskApi {
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
+  private readonly directNotebookExecutions = new DirectNotebookExecutions()
   private readonly projectFileUploads?: ProjectFileUploadJournal
   private readonly releaseContinuationTracker?: () => void
   private readonly submissionRoot?: string
@@ -867,6 +870,7 @@ class HeadlessTaskApi {
   }
 
   async dispose(): Promise<void> {
+    this.directNotebookExecutions.dispose()
     this.releaseContinuationTracker?.()
     try {
       await Promise.all([this.submissions?.dispose(), this.runner.dispose()])
@@ -1374,7 +1378,10 @@ class HeadlessTaskApi {
    * service owns memory admission, code review, kernel reuse and durable Run terminalization; this
    * adapter only binds the external request to the current writable Session branch.
    */
-  async executeNotebook(requestId: string, input: unknown): Promise<NotebookBackgroundRunReceipt> {
+  async executeNotebook(
+    requestId: string,
+    input: unknown
+  ): Promise<NotebookBackgroundRunReceipt | DirectNotebookExecutionStatus> {
     this.requireTaskRelay()
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestId))
       throw new TaskRunnerError('invalid_request', 'Notebook request ID is invalid.')
@@ -1402,16 +1409,38 @@ class HeadlessTaskApi {
     if (!this.ports.notebook?.executeBackground)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook execution is unavailable.')
     try {
-      return await this.ports.notebook.executeBackground({
-        ...parsed.data,
-        projectId: session.projectId,
-        sessionId: session.id,
-        workspaceCwd: session.cwd,
-        executionInvocationId: requestId,
-        source: 'agent',
-        inputKind: 'cell',
-        background: true
-      } as ExecuteNotebookCodeRequest)
+      return await this.directNotebookExecutions.submit(
+        {
+          projectId: session.projectId,
+          sessionId: session.id,
+          branchId: parsed.data.branchId,
+          requestId
+        },
+        createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex'),
+        (signal) =>
+          this.ports.notebook!.executeBackground!(
+            {
+              ...parsed.data,
+              projectId: session.projectId,
+              sessionId: session.id,
+              workspaceCwd: session.cwd,
+              executionInvocationId: requestId,
+              source: 'agent',
+              inputKind: 'cell',
+              background: true
+            } as ExecuteNotebookCodeRequest,
+            signal
+          ),
+        (request) => {
+          const preview = notebookPermissionPreview(request)
+          return preview?.notebookReview.kind === 'runtime'
+            ? {
+                notebookReview: preview.notebookReview,
+                request: permissionPreview(request, preview)
+              }
+            : undefined
+        }
+      )
     } catch (error) {
       if (error instanceof Error && error.name === 'NotebookRunSubmissionConflictError')
         throw new TaskRunnerError(
@@ -1422,7 +1451,9 @@ class HeadlessTaskApi {
     }
   }
 
-  async getNotebookRun(input: unknown): Promise<NotebookBackgroundRunResult> {
+  async getNotebookRun(
+    input: unknown
+  ): Promise<NotebookBackgroundRunResult | DirectNotebookExecutionStatus> {
     this.requireTaskRelay()
     const parsed = notebookRunLookupRequest.safeParse(input)
     if (!parsed.success)
@@ -1438,6 +1469,8 @@ class HeadlessTaskApi {
         'session_branch_conflict',
         'The requested Message Branch is no longer active. Read the Session and retry.'
       )
+    const admission = this.directNotebookExecutions.observe(parsed.data)
+    if (admission) return admission
     if (!this.ports.notebook?.getBackgroundRun)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
     return this.ports.notebook.getBackgroundRun({
@@ -2359,13 +2392,28 @@ class HeadlessTaskApi {
     }
   }
 
+  private directNotebookPermissions(
+    session: PersistedChatSession
+  ): ReturnType<DirectNotebookExecutions['permissions']> {
+    const graph = session.conversationGraph
+    const branchId = graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+    return !branchId || session.packageOrigin || session.archivedAt !== undefined
+      ? []
+      : this.directNotebookExecutions.permissions({
+          projectId: session.projectId,
+          sessionId: session.id,
+          branchId
+        })
+  }
+
   async listInteractions(scope: TaskInteractionScope): Promise<TaskInteractionReference[]> {
     this.requireTaskRelay()
     const { session, run } = await this.interactionSession(scope)
     const interaction = await this.planInteraction(session, run)
     const permissions = [
       ...(await this.permissionInteractions(session, run)),
-      ...(await this.childPermissionInteractions(session, run))
+      ...(await this.childPermissionInteractions(session, run)),
+      ...('runId' in scope ? [] : this.directNotebookPermissions(session))
     ]
       .filter(({ state }) => state === 'pending')
       .map(({ request, response, recovery, ...reference }) => {
@@ -2399,6 +2447,17 @@ class HeadlessTaskApi {
   async getInteraction(id: string, scope: TaskInteractionScope): Promise<TaskInteraction> {
     this.requireTaskRelay()
     const { session, run } = await this.interactionSession(scope)
+    if (id.startsWith(directNotebookReviewPrefix)) {
+      const review =
+        !('runId' in scope) &&
+        this.directNotebookPermissions(session).find((item) => item.id === id)
+      if (!review)
+        throw new TaskRunnerError(
+          'interaction_not_found',
+          'No matching Notebook review in this Session.'
+        )
+      return review
+    }
     if (id.startsWith(childQuestionPrefix)) {
       const child = this.childQuestions(session, run, id)[0]
       if (!child)
@@ -2435,6 +2494,23 @@ class HeadlessTaskApi {
   ): Promise<{ changed: boolean; interaction: TaskPermissionInteraction }> {
     this.requireTaskRelay()
     const current = await this.getInteraction(id, scope)
+    if (id.startsWith(directNotebookReviewPrefix) && current.kind === 'permission') {
+      const { projectId, sessionId } = current
+      return this.ports.agent.withSessionAvailable(projectId, sessionId, async () => {
+        const session = await this.runner.findSession(sessionId, projectId)
+        const review = this.directNotebookPermissions(session).find((item) => item.id === id)
+        this.requireTaskRelay()
+        if (!review)
+          throw new TaskRunnerError(
+            'interaction_revision_conflict',
+            'The Notebook review or active branch changed.'
+          )
+        return {
+          changed: true,
+          interaction: this.directNotebookExecutions.respond(id, review, response)
+        }
+      })
+    }
     if (current.kind !== 'permission' || !current.runId || !current.promptMessageId) {
       throw new TaskRunnerError(
         'interaction_not_found',

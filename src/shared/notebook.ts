@@ -108,6 +108,13 @@ export type NotebookBackgroundRunResult = Readonly<{
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
 }>
 
+export type DirectNotebookExecutionStatus = Readonly<{
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+}>
+
 export type NotebookBackgroundRunErrorDetail = Readonly<{
   code: string
   stage: 'pre-admission' | 'query' | 'cancel'

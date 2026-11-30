@@ -380,6 +380,13 @@ export type NotebookRunResult = {
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
 }
 
+export type DirectNotebookExecutionStatus = {
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+}
+
 export type DoctorReport = {
   ready: boolean
   checks: {
@@ -1160,12 +1167,12 @@ export class OpenScienceClient {
       helperModules?: string[]
     },
     options?: RequestOptions
-  ): Promise<NotebookExecutionReceipt>
+  ): Promise<NotebookExecutionReceipt | DirectNotebookExecutionStatus>
   getNotebookRun(
     requestId: string,
     scope: { projectId: string; sessionId: string; branchId: string },
     options?: RequestOptions
-  ): Promise<NotebookRunResult>
+  ): Promise<NotebookRunResult | DirectNotebookExecutionStatus>
   startNotebookEnvironmentOperation(
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions

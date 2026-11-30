@@ -1040,6 +1040,49 @@ it('routes both Notebook Run lookup forms through the CLI', async () => {
   }
 })
 
+it('surfaces the same direct Notebook review through stdio execution and CLI lookup', async () => {
+  const scope = { projectId: 'project-1', sessionId: 'session-1', branchId: 'branch-1' }
+  const lookup = { ...scope, requestId: 'notebook-request' }
+  const input = { ...lookup, language: 'python', code: 'print(42)' }
+  const pending = {
+    requestId: lookup.requestId,
+    status: 'waiting_for_user',
+    interactionId: 'direct-notebook-permission:review-1'
+  }
+  const agent = await resourceAgents(
+    (request, response) => {
+      const url = new URL(request.url!, 'http://localhost')
+      if (
+        (request.method === 'PUT' &&
+          url.pathname === '/api/v1/notebook-executions/notebook-request') ||
+        (request.method === 'GET' && url.pathname === '/api/v1/notebook-runs/notebook-request')
+      ) {
+        response.end(JSON.stringify({ data: pending }))
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    },
+    ['notebook-execution']
+  )
+  const submitted = await agent.mcp('execute_notebook', input)
+  expect(submitted.isError).not.toBe(true)
+  expect(submitted.structuredContent).toMatchObject({
+    result: {
+      ...pending,
+      requiresUser: true,
+      next: {
+        action: 'get_interaction',
+        arguments: {
+          projectId: scope.projectId,
+          sessionId: scope.sessionId,
+          interactionId: pending.interactionId
+        }
+      }
+    }
+  })
+  expect(await agent.cli('get_notebook_run', lookup)).toEqual(submitted.structuredContent)
+})
+
 it('gives external agents user-owned SSH host-key recovery for a handoff and a probe', async () => {
   const handoffId = '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115'
   const providerId = 'ssh:cluster'
