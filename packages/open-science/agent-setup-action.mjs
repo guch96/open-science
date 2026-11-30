@@ -68,9 +68,10 @@ export const providerTerminalAction = (
     protocol,
     // The draft has no secrets. Encoding avoids shell interpretation of model names and URLs.
     '--draft',
-    Buffer.from(JSON.stringify({ ...draft, expectedEndpoint: endpoint }), 'utf8').toString(
-      'base64url'
-    ),
+    Buffer.from(
+      JSON.stringify({ ...draft, expectedEndpoint: endpoint, handoffId }),
+      'utf8'
+    ).toString('base64url'),
     '--profile',
     profile
   ]

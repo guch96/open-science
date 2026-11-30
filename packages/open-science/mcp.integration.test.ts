@@ -734,6 +734,147 @@ it('reports OpenScience App holds and persistent running through real Core stdio
   expect(await agent.cli('get_service_status')).toEqual(status.structuredContent)
 })
 
+it('reports an older service cannot be force-stopped through CLI and Core stdio', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const mutations: string[] = []
+  const agent = await resourceAgents((request, response) => {
+    if (request.method !== 'GET') mutations.push(request.url ?? '')
+    if (request.url !== '/owner' || request.method !== 'GET') {
+      response.writeHead(404).end()
+      return
+    }
+    response.end(
+      JSON.stringify({
+        pid: process.pid,
+        generation: ownerGeneration,
+        desktopGeneration: generation,
+        startupOptions: {
+          configRoot: agent.profile,
+          dataRoot: agent.profile,
+          profilePath: agent.profile,
+          host: '127.0.0.1',
+          port: 0,
+          credentialStore: 'os'
+        }
+      })
+    )
+  })
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation, version: '1.0.4' }
+    })
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const before = await core.callTool({ name: 'get_service_status' })
+  const instance = { pid: process.pid, port }
+  expect(before.structuredContent).toMatchObject({
+    result: { status: 'running', lifetime: 'unknown', instance }
+  })
+  const args = { mode: 'force', source: 'user_relay', instance }
+  const mcp = await core.callTool({ name: 'stop_service', arguments: args })
+  expect(mcp.isError).toBe(true)
+  expect(mcp.structuredContent).toMatchObject({
+    error: {
+      code: 'legacy_force_stop_unsupported',
+      message: expect.stringMatching(/older service.*force-stop.*App or update/),
+      retryable: false,
+      requiresUser: true,
+      next: [{ action: 'update_service' }]
+    }
+  })
+  expect(await agent.cliError('stop_service', args)).toEqual({
+    ...mcp.structuredContent,
+    exitCode: 1
+  })
+  expect(await cliError(['stop', '--force', '--profile', agent.profile, '--json'])).toMatchObject({
+    error: { code: 'legacy_force_stop_unsupported' },
+    exitCode: 1
+  })
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toEqual(
+    before.structuredContent
+  )
+  expect(mutations).toEqual([])
+})
+
+it('reports an accepted stop as unconfirmed when the owner changes before exit', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const originalOwner = '042a3798-beda-4e60-9d8a-179223668d45'
+  const replacementOwner = '9dc868ab-095e-42d6-8800-40d3da67da81'
+  const mutations: string[] = []
+  let ownerGeneration = originalOwner
+  const agent = await resourceAgents(async (request, response) => {
+    if (request.method !== 'GET') mutations.push(request.url ?? '')
+    const accepted = request.method === 'POST' && request.url === '/service/force-stop'
+    if (!accepted && !(request.method === 'GET' && request.url === '/owner')) {
+      response.writeHead(404).end()
+      return
+    }
+    const report = {
+      pid: process.pid,
+      generation: ownerGeneration,
+      desktopGeneration: generation,
+      startupOptions: {
+        configRoot: agent.profile,
+        dataRoot: agent.profile,
+        profilePath: agent.profile,
+        host: '127.0.0.1',
+        port: 0,
+        credentialStore: 'os'
+      },
+      lifetime: { version: 1, generation, apps: 0, explicit: !accepted, stopping: accepted }
+    }
+    if (accepted) {
+      ownerGeneration = replacementOwner
+      await writeOwner()
+    }
+    response.end(JSON.stringify(report))
+  })
+  const { port }: { port: number } = JSON.parse(
+    await readFile(join(agent.profile, 'web-service.json'), 'utf8')
+  )
+  const writeOwner = (): Promise<void> =>
+    writeFile(
+      join(agent.profile, 'runtime-owner.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        pid: process.pid,
+        port,
+        generation: ownerGeneration,
+        desktop: { generation, version: '1.3.5' }
+      })
+    )
+  await writeOwner()
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const instance = { pid: process.pid, port }
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { status: 'running', instance }
+  })
+  const stop = await core.callTool({
+    name: 'stop_service',
+    arguments: { mode: 'force', source: 'user_relay', instance }
+  })
+  expect(stop.isError).toBe(true)
+  expect(stop.structuredContent).toMatchObject({
+    error: {
+      code: 'service_stop_unconfirmed',
+      completionStatus: 'unconfirmed',
+      retryable: false,
+      next: [{ action: 'get_service_status' }]
+    }
+  })
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { status: 'running', instance }
+  })
+  expect(mutations).toEqual(['/service/force-stop'])
+})
+
 it('binds exact uploaded versions on a research submission through CLI and MCP', async () => {
   const seen: unknown[] = []
   const args = {
@@ -3284,7 +3425,20 @@ it.each(['messages', 'chat-completions', 'responses'])(
         for await (const chunk of req) text += chunk
         const input = JSON.parse(text)
         expect(input.key).toBeUndefined()
-        if (input.action === 'provider-save') {
+        if (input.action === 'provider-options') {
+          res.end(
+            JSON.stringify({
+              data: {
+                ok: true,
+                providerOptions: {
+                  framework,
+                  active: { providerId: null, model: null },
+                  providers: []
+                }
+              }
+            })
+          )
+        } else if (input.action === 'provider-save') {
           res.end(JSON.stringify({ data: { ok: false, code: 'provider_credential_missing' } }))
         } else if (input.action === 'provider-credential-target') {
           res.end(
@@ -3313,16 +3467,30 @@ it.each(['messages', 'chat-completions', 'responses'])(
         command: string
         target: { providerId: string }
         argv: string[]
+        handoffId: string
       }>
       expect(next.command).toContain(protocol)
       expect(next.command).not.toContain('open_setup')
       expect(next.target.providerId).toMatch(/^[a-f0-9-]{36}$/)
+      const draft = next.argv[next.argv.indexOf('--draft') + 1]
+      expect(JSON.parse(Buffer.from(draft, 'base64url').toString('utf8'))).toMatchObject({
+        handoffId: next.handoffId
+      })
     }
     const mcp = await agent.mcp('save_api_provider', args)
     expect(mcp.isError).toBe(true)
     check(mcp.structuredContent!.error as Record<string, unknown>)
     check((await agent.cliError('save_api_provider', args)).error)
-    const [handoff] = mcp.structuredContent!.error.next as Array<{ argv: string[] }>
+    const [handoff] = mcp.structuredContent!.error.next as Array<{
+      argv: string[]
+      handoffId: string
+    }>
+    expect(
+      (await agent.mcp('get_model_connection_handoff', { handoffId: handoff.handoffId }))
+        .structuredContent
+    ).toMatchObject({
+      result: { handoffId: handoff.handoffId, status: 'user_action_required' }
+    })
     const result = await cliError([...handoff.argv.slice(1), '--json'], 'not-a-terminal-key')
     expect(result.error.message).toContain('interactive terminal')
     expect(JSON.stringify(result)).not.toContain('not-a-terminal-key')

@@ -1321,9 +1321,9 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     if (!confirmation.stopped)
       throw Object.assign(
         new Error(
-          `Local service exit is not confirmed (PID ${service.pid}, generation ${service.lifetime.generation}; ${confirmation.reason}). Inspect the service logs before retrying.`
+          `Local service exit is not confirmed (PID ${service.pid}, generation ${service.lifetime.generation}; ${confirmation.reason}). Check the status of the same Profile.`
         ),
-        { code: 'service_stop_unconfirmed' }
+        { code: 'service_stop_unconfirmed', completionStatus: 'unconfirmed' }
       )
     const result = { result: 'stopped', ...service }
     deps.log(
@@ -1334,8 +1334,11 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     return result
   }
   if (options.force)
-    throw new Error(
-      'This older service cannot record a force-stop intent. Stop it from its App or update it first.'
+    throw Object.assign(
+      new Error(
+        'This older service cannot record a force-stop intent. Stop it from its App or update it first.'
+      ),
+      { code: 'legacy_force_stop_unsupported' }
     )
   const token = await deps.readWebToken(state.configRoot)
   // Legacy shutdown has no lifetime intent. Authenticate its actual root before any mutation.

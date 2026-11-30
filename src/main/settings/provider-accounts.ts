@@ -371,7 +371,7 @@ class ProviderAccountsModule {
 
     const { framework, model } = request
     if (request.action === 'provider-import-subscription')
-      return this.importTaskSubscriptionProvider(request)
+      return this.saveValidatedTaskSubscriptionProvider(request)
     if (request.action === 'provider-credential-target') {
       return {
         ok: true,
@@ -395,8 +395,9 @@ class ProviderAccountsModule {
     }
   }
 
-  private async importTaskSubscriptionProvider(
-    request: Extract<TaskProviderSetupRequest, { action: 'provider-import-subscription' }>
+  private async saveValidatedTaskSubscriptionProvider(
+    request: Extract<TaskProviderSetupRequest, { action: 'provider-import-subscription' }>,
+    useSavedCodexAccount = false
   ): Promise<BootstrapResult> {
     if ((request.framework === 'codebuddy') !== Boolean(request.site))
       throw new BootstrapError('invalid_request')
@@ -417,11 +418,14 @@ class ProviderAccountsModule {
           : request.framework === 'claude-code'
             ? 'claude-shared'
             : 'codebuddy-subscription'
+      if (useSavedCodexAccount && !existing) throw new BootstrapError('configuration_conflict')
       if (
         existing &&
         (existing.type !== expectedType ||
           existing.disconnectedAt !== undefined ||
-          (request.framework === 'codex' && existing.codexAuthMode !== 'imported') ||
+          (request.framework === 'codex' &&
+            existing.codexAuthMode !== 'imported' &&
+            !(useSavedCodexAccount && existing.codexAuthMode === 'isolated')) ||
           (request.framework === 'codebuddy' && existing.codeBuddyAuthMode !== 'shared'))
       )
         throw new BootstrapError('configuration_conflict')
@@ -451,12 +455,13 @@ class ProviderAccountsModule {
         // Validate the requested model before copying an account into this Profile.
         this.taskModelTarget(provider, request.model, request.framework)
         try {
-          await this.auth.prepareCodexProviderUpsert(
-            { type: 'codex-shared' },
-            existing,
-            () => {},
-            true
-          )
+          if (!useSavedCodexAccount)
+            await this.auth.prepareCodexProviderUpsert(
+              { type: 'codex-shared' },
+              existing,
+              () => {},
+              true
+            )
           await verifyCodexSubscriptionAuthentication(
             codexSubscriptionStorageDir(this.options.storageRoot)
           )
@@ -741,12 +746,15 @@ class ProviderAccountsModule {
         (framework === 'claude-code' && provider.type === 'claude-shared') ||
         (framework === 'codebuddy' && provider.type === 'codebuddy-subscription'))
     ) {
-      await this.importTaskSubscriptionProvider({
-        action: 'provider-import-subscription',
-        framework,
-        model,
-        ...(framework === 'codebuddy' ? { site: codeBuddySiteForId(providerId) } : {})
-      })
+      await this.saveValidatedTaskSubscriptionProvider(
+        {
+          action: 'provider-import-subscription',
+          framework,
+          model,
+          ...(framework === 'codebuddy' ? { site: codeBuddySiteForId(providerId) } : {})
+        },
+        framework === 'codex'
+      )
       const verified = await this.repository.getSettings()
       checkSelection(verified)
       const candidate = verified.providers.find(({ id }) => id === providerId)

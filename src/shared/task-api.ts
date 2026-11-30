@@ -1,6 +1,12 @@
 import type { ProvisionPhase } from '@aipoch/environment/contracts'
 import type { ArtifactFile } from './artifacts'
-import type { NotebookKernelKind, NotebookLanguage, NotebookRunRecord } from './notebook'
+import type {
+  NotebookBackgroundRunReceipt,
+  NotebookBackgroundRunResult,
+  NotebookKernelKind,
+  NotebookLanguage,
+  NotebookRunRecord
+} from './notebook'
 import type {
   NotebookPendingDecision,
   NotebookResource,
@@ -146,6 +152,14 @@ export type TaskNotebookRunDetail = Readonly<{
   textTruncated: boolean
   outputTruncated: boolean
   truncated?: boolean
+}>
+
+export type TaskNotebookRunResult = Readonly<{
+  receipt: NotebookBackgroundRunReceipt
+  run: Omit<TaskNotebookRunDetail, 'stdout' | 'stderr' | 'traceback'> & {
+    text: Pick<NotebookRunRecord['text'], 'stdout' | 'stderr' | 'traceback'>
+  }
+  followUpDelivery?: NotebookBackgroundRunResult['followUpDelivery']
 }>
 
 /** A bounded view of one Session's local Notebook resources or a release operation. */

@@ -289,7 +289,13 @@ unhealthy records are retained; failed authentication never authorizes signallin
 The former `daemon-stopped` and `web-service-stopped` success values are no longer emitted. Modern
 results also include the authenticated service information and `lifetime` snapshot; scripts should
 branch on `result`, not infer that every zero exit code means the service stopped. `--force` requires
-the modern lifetime protocol and fails explicitly for an older service.
+the modern lifetime protocol. For an older service, `stop --force --json` and Core MCP
+`stop_service` return `legacy_force_stop_unsupported`. Stop the service from its original App or
+update it before requesting a force-stop again.
+
+If the modern service accepted the stop request and exit could not be confirmed, the CLI and
+Core MCP return `service_stop_unconfirmed` with `completionStatus: unconfirmed`. Check the same
+Profile with `open-science status --json` or `get_service_status`.
 
 `start`, `status`, and `stop` support `--json`; `url` rejects it. `start --no-open --json` reports
 `started` or `already-running`, service information, and `lifetime` (or `unknown` for an older
@@ -365,6 +371,10 @@ requested activation, call `activate_provider` with the active provider and mode
 setup, including `null` for either absent value. Recheck after a timeout or conflict before
 repeating a write. A changed active selection requires a fresh decision.
 
+Use `get_model_connection_handoff` with the original ID to check for terminal-input cancellation
+or validation failure. While the terminal command is still awaiting user action, the handoff
+remains pending. A failed or cancelled handoff needs a fresh user decision and a new command.
+
 `configure_provider` also offers the Kilo Gateway free route where supported. Use the installed
 CLI or MCP capabilities for requested setup. Call `open_setup` only when the user explicitly asks
 to open Web or the chosen Provider's sign-in flow requires a browser handoff. The tool opens the
@@ -393,6 +403,10 @@ review with `get_interaction` using the same Project and Session and show it to 
 their choice with `respond_permission` using `source: "user_relay"`, the review's option ID,
 revision, branch, and language. Then call `get_notebook_run` with the original `requestId` and
 scope. The service holds the pending review until the user decides or the review expires.
+
+Both Notebook lookup forms cap the code and text previews and return image references. Lookup by
+`requestId` keeps the original `receipt` and puts preview text under `run.text`. Lookup by `runId`
+returns the run detail directly. Reading either form leaves the saved Notebook output intact.
 
 These tools are also available from `open-science tools call <name> --json` with JSON on stdin.
 
@@ -576,8 +590,12 @@ Direct clears inherited proxy variables, and System uses the environment that la
 
 When that profile already contains credentials, the command validates and registers them without
 replacing them. Successful validation activates the initial provider; a different active provider is
-never replaced. Start a
-new device-code flow explicitly with:
+never replaced. To choose a specific model after sign-in, check the current selection with
+`list_providers`, then call `activate_provider` with the desired model and the observed provider
+and model. This validates the model using this Profile's signed-in account. Recheck the original
+handoff with `get_model_connection_handoff` if one was started.
+
+Start a new device-code flow explicitly with:
 
 ```bash
 open-science codex login --force
@@ -1463,6 +1481,12 @@ Use the absolute CLI path if the client cannot find the installed command.
 `~/.open-science-project` (development) before `~/.open-science` (production).
 For a source checkout, use `node` as the command and put the absolute path to
 `packages/open-science/cli.mjs` before `mcp` in `args`, followed by `--group` and one of the three group IDs. Initializing the MCP connection registers the selected Profile without starting the backend. Call `get_service_status` to inspect it and call `start_service` only after the user explicitly requests startup. A new service started by `start_service` uses an OS-assigned local port; existing services keep their port. The local guide and capability catalog remain available while the service is stopped. Closing the MCP connection leaves an explicitly started service running; use `stop_service` or `open-science stop` after relaying the user's normal/force choice. `open-science mcp --help` only prints help.
+
+Some Agent hosts terminate processes started during a task. WorkBuddy Desktop can reclaim its
+worker when a turn ends, stopping a backend started inside that worker. To keep the service
+available between turns, start it from the local terminal with
+`open-science start --no-open --profile <path>`. Use `get_service_status` in WorkBuddy to confirm
+that MCP connects to the same Profile and instance.
 
 If startup fails, check the selected profile's status and startup log. Tool names use lowercase
 `snake_case`; argument names use `camelCase`. Choose explicit resource IDs returned by Open-Science.

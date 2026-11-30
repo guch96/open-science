@@ -104,6 +104,7 @@ import type {
   TaskNotebookEnvironmentTarget,
   TaskNotebookResources,
   TaskNotebookRunDetail,
+  TaskNotebookRunResult,
   TaskNotebookRunPage,
   TaskNotebookRuntime,
   TaskPlanResponseRequest,
@@ -147,8 +148,7 @@ import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
 import type {
   ExecuteNotebookCodeRequest,
   NotebookBackgroundRunLookupRequest,
-  NotebookBackgroundRunReceipt,
-  NotebookBackgroundRunResult
+  NotebookBackgroundRunReceipt
 } from '../../shared/notebook'
 import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
@@ -1453,7 +1453,7 @@ class HeadlessTaskApi {
 
   async getNotebookRun(
     input: unknown
-  ): Promise<NotebookBackgroundRunResult | DirectNotebookExecutionStatus> {
+  ): Promise<TaskNotebookRunResult | DirectNotebookExecutionStatus> {
     this.requireTaskRelay()
     const parsed = notebookRunLookupRequest.safeParse(input)
     if (!parsed.success)
@@ -1473,13 +1473,26 @@ class HeadlessTaskApi {
     if (admission) return admission
     if (!this.ports.notebook?.getBackgroundRun)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
-    return this.ports.notebook.getBackgroundRun({
+    const { receipt, run, followUpDelivery } = await this.ports.notebook.getBackgroundRun({
       projectId: session.projectId,
       sessionId: session.id,
       workspaceCwd: session.cwd,
       branchId: parsed.data.branchId,
       submissionIdentity: parsed.data.requestId
     } as NotebookBackgroundRunLookupRequest)
+    const detail = projectNotebookRunDetail(
+      session.projectId,
+      session.id,
+      parsed.data.branchId,
+      run
+    )
+    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    const { stdout, stderr, traceback, ...summary } = detail
+    return {
+      receipt,
+      run: { ...summary, text: { stdout, stderr, traceback } },
+      ...(followUpDelivery ? { followUpDelivery } : {})
+    }
   }
 
   private taskNotebookRuntimes(): TaskNotebookRuntimes {

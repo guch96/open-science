@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { agentInputSchema, listMcpCapabilities } from './agent-adapter.mjs'
+import { agentInputSchema, listMcpCapabilities, saveProviderInTerminal } from './agent-adapter.mjs'
 import { openBrowser } from './agent-setup-action.mjs'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
 import { createResearchMcpServer } from './mcp.mjs'
@@ -556,6 +556,48 @@ it.each(['opencode', 'pi'])(
   }
 )
 
+it('checks the chosen model on an independent subscription handoff without a provider ID', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-model-handoff-'))
+  const providerId = 'builtin-codex-subscription'
+  let activeModel = 'other-model'
+  const { client } = await harness(
+    vi.fn(async () => ({
+      configRoot: profile,
+      health: async () => ({ taskCapabilities: ['provider-setup'] }),
+      bootstrap: async () => ({
+        ok: true,
+        providerOptions: {
+          framework: 'codex',
+          active: { providerId, model: activeModel },
+          providers: [
+            {
+              id: providerId,
+              authentication: 'user-sign-in',
+              models: ['chosen-model', 'other-model'].map((id) => ({ id, compatible: true })),
+              lastValidated: { model: activeModel, protocol: 'responses' }
+            }
+          ]
+        }
+      })
+    })),
+    profile
+  )
+  const started = await client.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { framework: 'codex', method: 'open_science_subscription', model: 'chosen-model' }
+  })
+  const handoffId = (started.structuredContent?.result as { handoffId: string }).handoffId
+  const statusRequest = { name: 'get_model_connection_handoff', arguments: { handoffId } }
+
+  expect((await client.callTool(statusRequest)).structuredContent).toMatchObject({
+    result: { handoffId, status: 'user_action_required', model: 'chosen-model' }
+  })
+  activeModel = 'chosen-model'
+  expect((await client.callTool(statusRequest)).structuredContent).toMatchObject({
+    result: { handoffId, status: 'completed', providerId, model: 'chosen-model' }
+  })
+})
+
 it('lists five non-secret model connection methods and tracks handoff status', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-model-handoff-'))
   cleanup.push(() => rm(profile, { recursive: true, force: true }))
@@ -814,6 +856,85 @@ it('keeps model handoffs pending until validation and records target failures', 
   expect(failed.structuredContent).toMatchObject({
     result: { handoffId: failedId, status: 'failed', failureCode: 'target_provider_missing' }
   })
+})
+
+it('reports a pending API key handoff and retains the terminal authentication failure', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-model-key-handoff-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const framework = 'open-science-agent'
+  const protocol = 'chat-completions'
+  const baseUrl = 'https://gateway.example/v1'
+  const endpoint = `${baseUrl}/chat/completions`
+  const model = 'fixture-model'
+  const syntheticKey = 'synthetic-rejected-key'
+  const bootstrap = vi.fn(async (input) => {
+    if (input.action === 'provider-options')
+      return {
+        ok: true,
+        providerOptions: { framework, active: { providerId: null, model: null }, providers: [] }
+      }
+    if (input.action === 'provider-credential-target')
+      return { ok: true, providerCredentialTarget: { protocol, endpoint } }
+    return input.key === syntheticKey
+      ? { ok: false, code: 'provider_validation_failed', category: 'auth' }
+      : { ok: false, code: 'provider_credential_missing' }
+  })
+  const sdk = {
+    configRoot: profile,
+    health: vi.fn(async () => ({
+      taskCapabilities: ['provider-setup', 'provider-terminal-setup']
+    })),
+    bootstrap
+  }
+  const { client } = await harness(
+    vi.fn(async () => sdk),
+    profile
+  )
+  const draft = { providerType: 'custom', framework, baseUrl, protocol, model }
+  const tool = (name: string, args: object): ReturnType<Client['callTool']> =>
+    client.callTool({ name, arguments: args })
+  const prepare = async (): Promise<{
+    handoffId: string
+    terminal: { providerId: string; protocol: string; encodedDraft: string }
+  }> => {
+    const response = await tool('save_api_provider', draft)
+    const { next, handoffId } = response.structuredContent?.error as {
+      next: Array<{ argv: string[]; target: { providerId: string } }>
+      handoffId: string
+    }
+    return {
+      handoffId,
+      terminal: {
+        providerId: next[0].target.providerId,
+        protocol,
+        encodedDraft: next[0].argv[next[0].argv.indexOf('--draft') + 1]
+      }
+    }
+  }
+  const { handoffId, terminal } = await prepare()
+  const inspect = (): ReturnType<Client['callTool']> =>
+    tool('get_model_connection_handoff', { handoffId })
+  expect((await inspect()).structuredContent).toMatchObject({
+    result: { handoffId, status: 'user_action_required' }
+  })
+  const context = { configRoot: profile, getClient: async () => sdk }
+  await expect(
+    saveProviderInTerminal(terminal, context, async () => syntheticKey)
+  ).rejects.toMatchObject({
+    details: { code: 'provider_validation_failed', category: 'auth' }
+  })
+  const failed = await inspect()
+  expect(failed.structuredContent).toMatchObject({
+    result: { handoffId, status: 'failed', failureCode: 'credential_invalid' }
+  })
+  expect(JSON.stringify(failed)).not.toContain(syntheticKey)
+  const cancelled = await prepare()
+  await tool('cancel_model_connection_handoff', { handoffId: cancelled.handoffId })
+  const readKey = vi.fn(async () => syntheticKey)
+  await expect(saveProviderInTerminal(cancelled.terminal, context, readKey)).rejects.toMatchObject({
+    details: { code: 'invalid_request' }
+  })
+  expect(readKey).not.toHaveBeenCalled()
 })
 
 it('exposes Compute Host management only through Core setup', async () => {

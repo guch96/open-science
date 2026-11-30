@@ -617,6 +617,45 @@ describe('SettingsService provider facade', () => {
     expect(subscriptionProbe).not.toHaveBeenCalled()
   })
 
+  it('activates the exact model with the independently signed-in Codex account', async () => {
+    const { userCodexDir, auth } = await prepareCodexSubscription()
+    const storage = join(dir, 'codex-subscription')
+    await mkdir(storage, { recursive: true })
+    await writeFile(join(storage, 'auth.json'), auth)
+    await writeFile(join(userCodexDir, 'auth.json'), '{"OPENAI_API_KEY":"synthetic-other"}')
+    const providerId = 'builtin-codex-subscription'
+    await repository.upsertProvider({
+      id: providerId,
+      name: 'Codex subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated'
+    })
+    await repository.setActiveProvider(providerId)
+
+    expect(
+      await service.bootstrap(
+        {
+          action: 'provider-activate',
+          framework: 'codex',
+          providerId,
+          model: 'gpt-5.4',
+          expectedActiveProviderId: providerId,
+          expectedActiveModel: null
+        },
+        () => {}
+      )
+    ).toMatchObject({
+      ok: true,
+      providerSetup: { providerId, model: 'gpt-5.4', active: true }
+    })
+    expect(await repository.getSettings()).toMatchObject({
+      activeProviderId: providerId,
+      activeModel: 'gpt-5.4',
+      providers: [expect.objectContaining({ id: providerId, codexAuthMode: 'isolated' })]
+    })
+    expect(await readFile(join(storage, 'auth.json'), 'utf8')).toBe(auth)
+  })
+
   it('does not publish after a failed model probe and redacts native errors', async () => {
     await prepareCodexSubscription()
     subscriptionProbe.mockResolvedValue({

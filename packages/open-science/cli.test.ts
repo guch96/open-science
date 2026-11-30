@@ -2793,6 +2793,29 @@ describe('local service CLI status', () => {
     )
   })
 
+  it('identifies unsupported legacy force-stop without falling back to shutdown', async () => {
+    const fetch = vi.fn()
+    await expect(
+      stopCommand(
+        { force: true },
+        {
+          findServiceState: async () => ({
+            pid: 12345,
+            port: 12345,
+            configRoot: '/private-fixture'
+          }),
+          isAlive: () => true,
+          requestServiceLifetime: async () => undefined,
+          fetch
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'legacy_force_stop_unsupported',
+      message: expect.stringContaining('Stop it from its App or update it first.')
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('does not send a legacy shutdown request when the authenticated bootstrap belongs to another root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cli-legacy-root-unit-'))
     const copy = await mkdtemp(join(tmpdir(), 'cli-legacy-copy-unit-'))
@@ -2904,7 +2927,10 @@ describe('local service CLI status', () => {
         }
       )
       if (exitAfter === undefined)
-        await expect(stopping).rejects.toMatchObject({ code: 'service_stop_unconfirmed' })
+        await expect(stopping).rejects.toMatchObject({
+          code: 'service_stop_unconfirmed',
+          completionStatus: 'unconfirmed'
+        })
       else await expect(stopping).resolves.toMatchObject({ result: 'stopped' })
       expect(isAlive).toHaveBeenCalledWith(service.pid)
       if (exitAfter === undefined) expect(log).not.toHaveBeenCalled()

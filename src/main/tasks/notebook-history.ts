@@ -107,7 +107,21 @@ export const projectNotebookRunDetail = (
   projectId: string,
   sessionId: string,
   branchId: string,
-  run: NotebookRunRecord
+  run: Pick<
+    NotebookRunRecord,
+    | 'runId'
+    | 'cellId'
+    | 'source'
+    | 'kernelKind'
+    | 'status'
+    | 'startedAt'
+    | 'endedAt'
+    | 'messageBranchId'
+    | 'script'
+    | 'text'
+    | 'outputs'
+    | 'truncated'
+  >
 ): TaskNotebookRunDetail | undefined => {
   if (run.messageBranchId !== undefined && run.messageBranchId !== branchId) return undefined
   const script = bounded(run.script, NOTEBOOK_AGENT_SCRIPT_LIMIT)
@@ -130,14 +144,15 @@ export const projectNotebookRunDetail = (
       })
       continue
     }
-    const raw = JSON.stringify(output)
-    const projected = bounded(raw, NOTEBOOK_AGENT_TEXT_LIMIT)
+    const truncated =
+      ('text' in output && output.text.length > NOTEBOOK_AGENT_TEXT_LIMIT) ||
+      JSON.stringify(output).length > NOTEBOOK_AGENT_TEXT_LIMIT
     outputReferences.push({
       index,
       type: output.type,
-      ...(projected.truncated ? { truncated: true } : {})
+      ...(truncated ? { truncated: true } : {})
     })
-    outputTruncated ||= projected.truncated
+    outputTruncated ||= truncated
   }
   return {
     projectId,

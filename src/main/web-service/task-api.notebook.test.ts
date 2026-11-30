@@ -55,6 +55,24 @@ const receipt: NotebookBackgroundRunReceipt = {
   submissionIdentity: 'notebook-request-1'
 }
 
+const completedRun = {
+  runId: receipt.runId,
+  cellId: 'cell-1',
+  source: 'agent',
+  kernelKind: 'python',
+  startedAt: 2,
+  status: 'completed',
+  script: 'print(42)',
+  text: { stdout: '42', stderr: '', traceback: '', plain: [] },
+  outputs: [],
+  workingFiles: [],
+  inputFiles: [],
+  notebookSessionRoot: '/workspace/notebooks',
+  dataRoot: '/workspace/data',
+  runtimeRoot: '/workspace/runtime',
+  kernelName: 'python3'
+} satisfies NotebookBackgroundRunResult['run']
+
 const { readEffectiveConfigMock, resolveSshBinaryMock } = vi.hoisted(() => ({
   readEffectiveConfigMock: vi.fn(async () => ({})),
   resolveSshBinaryMock: vi.fn(() => 'ssh')
@@ -128,7 +146,7 @@ describe('HeadlessTaskApi Notebook execution', () => {
       })
       const getBackgroundRun = vi.fn(async () => ({
         receipt: { ...receipt, status: 'completed' },
-        run: { stdout: '42' }
+        run: { ...completedRun, messageBranchId: branchId }
       }))
       const api = new HeadlessTaskApi({
         commands: commands(current),
@@ -248,7 +266,20 @@ describe('HeadlessTaskApi Notebook execution', () => {
   it('looks up the original request without creating a replacement execution', async () => {
     const current = session()
     const branchId = current.conversationGraph!.frames[0]!.activeBranchId
-    const result = { receipt, run: { runId: 'run-1' } } as unknown as NotebookBackgroundRunResult
+    const stdout = 'x'.repeat(2 * 1024 * 1024)
+    const result = {
+      receipt: { ...receipt, status: 'completed' },
+      run: {
+        ...completedRun,
+        messageBranchId: branchId,
+        script: 'x'.repeat(20 * 1024),
+        text: { stdout, stderr: '', traceback: '', plain: [stdout] },
+        outputs: [
+          { type: 'stream', name: 'stdout', text: stdout },
+          { type: 'display', data: { 'image/png': 'a'.repeat(4 * 1024 * 1024) } }
+        ]
+      }
+    } satisfies NotebookBackgroundRunResult
     const getBackgroundRun = vi.fn(async () => result)
     const api = new HeadlessTaskApi({
       commands: commands(current),
@@ -256,16 +287,32 @@ describe('HeadlessTaskApi Notebook execution', () => {
       notebook: { executeBackground: vi.fn(), getBackgroundRun } as never
     })
 
-    await expect(
-      api.runWithCallerContext(createTaskCallerContext({ authenticatedLocalBearer: true }), () =>
+    const response = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () =>
         api.getNotebookRun({
           projectId: current.projectId,
           sessionId: current.id,
           branchId,
           requestId: 'notebook-request-1'
         })
-      )
-    ).resolves.toBe(result)
+    )
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(64 * 1024)
+    expect(response).toMatchObject({
+      receipt: result.receipt,
+      run: {
+        runId: receipt.runId,
+        status: 'completed',
+        script: 'x'.repeat(16 * 1024),
+        scriptTruncated: true,
+        text: { stdout: 'x'.repeat(32 * 1024), stderr: '', traceback: '' },
+        textTruncated: true,
+        outputReferences: [
+          { index: 0, type: 'stream', truncated: true },
+          { index: 1, type: 'display', deferredImageTypes: ['image/png'] }
+        ]
+      }
+    })
     expect(getBackgroundRun).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: current.projectId,

@@ -7,6 +7,7 @@ import { existingMcpCapabilities } from './agent-capabilities.mjs'
 import { inspectAgentDeliveryDirectory } from './agent-delivery-directory.mjs'
 import {
   createModelHandoff,
+  isModelHandoffTerminal,
   loadModelHandoff,
   MODEL_HANDOFF_METHODS,
   updateModelHandoff
@@ -115,9 +116,19 @@ const policies = {
     'Could not confirm standalone startup. Check the service status and startup log.',
     { action: 'service_status', executable: 'open-science', argv: ['status', '--json'] }
   ],
+  service_stop_unconfirmed: [
+    'service',
+    'The service accepted the stop request, but its exit could not be confirmed. Query get_service_status.',
+    { action: 'get_service_status' }
+  ],
   unsupported_capability: [
     'deployment',
     'The service does not support this operation. Update the service and check its capabilities.',
+    { action: 'update_service' }
+  ],
+  legacy_force_stop_unsupported: [
+    'deployment',
+    'This older service does not support force-stop. Stop it from its original App or update the service first.',
     { action: 'update_service' }
   ],
   access_denied: [
@@ -524,6 +535,7 @@ export const agentErrorDetails = (
       'startup_unconfirmed',
       'access_denied',
       'unsupported_capability',
+      'legacy_force_stop_unsupported',
       'runtime_unavailable',
       'configuration_conflict'
     ].includes(code)
@@ -1282,8 +1294,10 @@ const getModelConnectionHandoff = async ({ handoffId }, context) => {
   }
   if (!record.providerId || !record.model) {
     const activeCandidate = verifiedProviderCandidates(options).find(
-      ({ active, authentication }) =>
+      ({ active, authentication, providerId, model }) =>
         active &&
+        (!record.providerId || record.providerId === providerId) &&
+        (!record.model || record.model === model) &&
         record.method !== 'new_api_key' &&
         modelHandoffAuthenticationAllowed(record.method, authentication)
     )
@@ -1322,6 +1336,8 @@ const getModelConnectionHandoff = async ({ handoffId }, context) => {
   }
   const provider = options.providers.find(({ id }) => id === record.providerId)
   if (!provider) {
+    if (record.method === 'new_api_key')
+      return projectHandoff({ ...record, status: 'user_action_required' }, { profile })
     if (isSubscriptionImport(record)) {
       const pending = await updateModelHandoff({ profile, record, status: 'user_action_required' })
       return projectHandoff(pending, { profile })
@@ -1508,38 +1524,80 @@ export const saveProviderInTerminal = async (
       throw new AgentError('invalid_request')
     let terminalDraft
     try {
-      terminalDraft = providerDraftSchemaFor({ expectedEndpoint: z.url().max(4096) }).parse(
-        JSON.parse(Buffer.from(encodedDraft, 'base64url').toString('utf8'))
-      )
+      terminalDraft = providerDraftSchemaFor({
+        expectedEndpoint: z.url().max(4096),
+        handoffId: z.uuid().optional()
+      }).parse(JSON.parse(Buffer.from(encodedDraft, 'base64url').toString('utf8')))
     } catch {
       throw new AgentError('invalid_request')
     }
-    const { expectedEndpoint, ...draft } = terminalDraft
+    const { expectedEndpoint, handoffId, ...draft } = terminalDraft
     const client = await setupClient(context, providerTerminalSupport)
+    const profile = client.configRoot ?? context.configRoot
+    const requirePendingHandoff = async () => {
+      if (!handoffId) return
+      const record = await loadHandoffOrAgentError(profile, handoffId)
+      if (
+        isModelHandoffTerminal(record.status) ||
+        record.method !== 'new_api_key' ||
+        record.providerId !== providerId ||
+        record.framework !== draft.framework ||
+        record.model !== draft.model
+      )
+        throw new AgentError('invalid_request', {
+          message: 'This terminal command no longer matches a pending API key handoff.'
+        })
+    }
+    await requirePendingHandoff()
     const target = await credentialTarget(draft, providerId, context, client)
     if (target.protocol !== protocol || target.endpoint !== expectedEndpoint)
       throw new AgentError('configuration_conflict')
-    const key = await readKey({ ...draft, ...target, profile: client.configRoot })
-    if (key === undefined)
-      throw new AgentError('provider_setup_cancelled', {
-        owner: 'user',
-        message: 'Provider setup was cancelled. Nothing was saved.',
-        next: []
-      })
-    if (!key || Buffer.byteLength(key, 'utf8') > 8192)
-      throw new AgentError('credential_invalid', { requiresUser: true })
-    return await providerSetup(
-      {
-        action: 'provider-save',
-        ...draft,
-        key,
-        providerId,
-        expectedProtocol: protocol,
-        expectedEndpoint
-      },
-      context,
-      client
-    )
+    try {
+      const key = await readKey({ ...draft, ...target, profile })
+      if (key === undefined)
+        throw new AgentError('provider_setup_cancelled', {
+          owner: 'user',
+          message: 'Provider setup was cancelled. Nothing was saved.',
+          next: []
+        })
+      if (!key || Buffer.byteLength(key, 'utf8') > 8192)
+        throw new AgentError('credential_invalid', { requiresUser: true })
+      await requirePendingHandoff()
+      return await providerSetup(
+        {
+          action: 'provider-save',
+          ...draft,
+          key,
+          providerId,
+          expectedProtocol: protocol,
+          expectedEndpoint
+        },
+        context,
+        client
+      )
+    } catch (error) {
+      const { code, category } = error instanceof AgentError ? error.details : {}
+      if (
+        handoffId &&
+        ['provider_setup_cancelled', 'credential_invalid', 'provider_validation_failed'].includes(
+          code
+        )
+      ) {
+        const record = await loadHandoffOrAgentError(profile, handoffId)
+        if (!isModelHandoffTerminal(record.status) && record.providerId === providerId)
+          await updateModelHandoff({
+            profile,
+            record,
+            ...(code === 'provider_setup_cancelled'
+              ? { status: 'cancelled' }
+              : {
+                  status: 'failed',
+                  failureCode: category === 'auth' ? 'credential_invalid' : code
+                })
+          })
+      }
+      throw error
+    }
   } catch (error) {
     throw new AgentError(
       'request_failed',
