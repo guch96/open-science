@@ -857,6 +857,28 @@ it('exposes Compute Host management only through Core setup', async () => {
   )
 })
 
+it('explains a create handoff with authenticationMode without connecting', async () => {
+  const connect = vi.fn()
+  const { client } = await groupedHarness(connect, 'core')
+  const result = await client.callTool({
+    name: 'set_compute_host_password',
+    arguments: {
+      action: 'create',
+      address: 'compute.example.org',
+      username: 'ubuntu',
+      port: 22,
+      authenticationMode: 'password',
+      handoffId: '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115',
+      operationId: 'test-create'
+    }
+  })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error: { code: 'invalid_request', message: expect.stringContaining('omit authenticationMode') }
+  })
+  expect(connect).not.toHaveBeenCalled()
+})
+
 it('checks a stopped Profile without connecting to the service', async () => {
   const { client } = await groupedHarness(vi.fn(), 'core', { configRoot: '/stopped-profile' })
   const result = await client.callTool({ name: 'get_service_status', arguments: {} })

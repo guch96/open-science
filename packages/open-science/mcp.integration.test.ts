@@ -998,6 +998,83 @@ it('routes both Notebook Run lookup forms through the CLI', async () => {
   }
 })
 
+it('checks Compute Host handoff fields by action before forwarding to the service', async () => {
+  const calls: unknown[] = []
+  const agent = await resourceAgents(
+    async (request, response) => {
+      expect(request.method).toBe('POST')
+      expect(request.url).toBe('/api/v1/compute/hosts/password-handoff')
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      calls.push(body)
+      response.end(JSON.stringify({ data: { handoffId: body.handoffId, status: 'pending' } }))
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const name = 'set_compute_host_password'
+  const tool = (await core.listTools()).tools.find((t) => t.name === name)!
+  const schema = tool.inputSchema as {
+    oneOf?: Array<{ properties: Record<string, { const?: string }> }>
+    anyOf?: Array<{ properties: Record<string, { const?: string }> }>
+  }
+  const variants = schema.oneOf ?? schema.anyOf
+  expect(
+    variants?.find((x) => x.properties.action.const === 'create')?.properties
+  ).not.toHaveProperty('authenticationMode')
+  const common = { handoffId: '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115', operationId: 'acceptance' }
+  const create = {
+    ...common,
+    action: 'create',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 22
+  }
+  const reset = { ...common, action: 'reset', providerId: 'ssh:cluster', expectedRevision: 1 }
+  const change = {
+    ...reset,
+    action: 'change',
+    authenticationMode: 'ssh_config',
+    identityFile: '/test/id_ed25519'
+  }
+  for (const [input, field] of [
+    [{ ...create, authenticationMode: 'password' }, 'authenticationMode'],
+    [{ ...reset, username: 'ubuntu' }, 'username'],
+    [{ ...change, authenticationMode: undefined }, 'authenticationMode']
+  ] as const) {
+    const rejected = await core.callTool({ name, arguments: input })
+    expect(rejected.isError).toBe(true)
+    expect(rejected.structuredContent).toMatchObject({
+      error: { code: 'invalid_request', message: expect.stringContaining(field) }
+    })
+  }
+  expect(calls).toHaveLength(0)
+  const { address, ...backendCreate } = create
+  const requested = await core.callTool({ name, arguments: create })
+  expect(requested.structuredContent).toMatchObject({
+    result: {
+      status: 'pending',
+      handoffCommand: {
+        executable: 'open-science',
+        argv: [
+          'compute',
+          'host',
+          'set-password',
+          '--handoff-id',
+          common.handoffId,
+          '--profile',
+          agent.profile
+        ]
+      }
+    }
+  })
+  const rotated = await agent.cli(name, reset)
+  expect(rotated).toMatchObject({ result: { status: 'pending' } })
+  expect((await core.callTool({ name, arguments: change })).isError).not.toBe(true)
+  expect(calls).toEqual([{ ...backendCreate, sshAlias: address }, reset, change])
+})
+
 it('routes Compute Host setup capabilities through CLI and MCP', async () => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
   const host = {

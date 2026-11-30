@@ -1282,10 +1282,18 @@ open-science compute host test --provider-id <provider-id> --json
 open-science compute host remove --provider-id <provider-id> --json
 ```
 
-Password creation and rotation are only available through the hidden local handoff returned by
-`set_compute_host_password`. Run the returned `open-science compute host set-password
---handoff-id <handoff-id>` command in a TTY, then query the handoff status. Passwords are never
-accepted as CLI flags or MCP fields.
+Use Core MCP `set_compute_host_password` or `open-science tools call set_compute_host_password --json`
+to prepare the hidden local handoff. Every action requires a `handoffId` and `operationId`.
+
+| Action   | Fields                                                                                |
+| -------- | ------------------------------------------------------------------------------------- |
+| `create` | `address` or `sshAlias`, `username`, and `port`. Password authentication is implicit. |
+| `reset`  | Existing `providerId` and its current `expectedRevision`.                             |
+| `change` | Existing `providerId`, current `expectedRevision`, and target `authenticationMode`.   |
+
+Run the returned `open-science compute host set-password --handoff-id <handoff-id>` command
+with its Profile in a TTY, then query the same handoff. Passwords are entered at the hidden
+TTY prompt.
 
 ## Connector management
 

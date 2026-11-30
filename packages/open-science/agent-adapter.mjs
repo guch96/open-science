@@ -42,7 +42,7 @@ Use list_runtimes and list_providers to find the runtime, providers, and models 
 
 For model connection choices, call list_model_connection_options for the selected framework. For first-time local subscription reuse, the user must explicitly choose reuse and an exact model: Codex and Claude Code can omit providerId; CodeBuddy must choose the China or International providerId from the returned targets. Begin reuse_agent_subscription, then call import_agent_subscription with its handoffId only after that authorization. This reuses the existing subscription owner, never accepts tokens or auth paths, and validates the requested model before saving. Use activate_provider only after the user chooses activation, then query the original handoff for completed. A WorkBuddy profile or an API/gateway login is not CodeBuddy or Codex subscription proof. If login is missing, follow the same-profile model setup handoff; do not inspect or copy auth files. It reports only compatible, lastValidated non-secret candidates and the five supported methods. For reuse_agent_api_configuration, the user must name exactly one available credentialRef or apiKeyEnv; the handoff checks that reference in the local process and never treats an API Provider alone as reusable Agent configuration. Begin a user handoff with begin_model_connection_handoff and retain its handoffId; for a new API key, pass that handoffId to save_api_provider so the later Provider and activation remain linked. Query get_model_connection_handoff after the user or local terminal completes the action, and use cancel_model_connection_handoff when the user cancels. The only successful state is completed after the same Profile, Provider, model and validation evidence are observed. requested and user_action_required are pending, launch_requested only means that a page was opened, and expired or failed must not trigger a silent retry or account switch. These records never contain keys, tokens, credential contents or one-time authentication material.
 
-For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias or address and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use set_compute_host_password to create a Profile-bound hidden-input handoff, show its local CLI command, and then query get_compute_host_password_handoff. The password is entered in the local TTY and never sent in MCP JSON. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
+For SSH Compute Hosts, use list_compute_hosts before changing anything. save_compute_host accepts only an SSH config alias or address and non-secret user, port, identity-file or execution-mode fields; it never accepts a password, private key or credential binding. Use set_compute_host_password to prepare a Profile-bound handoff. For create, send the address or SSH alias, username and port; password authentication is implicit. For reset, use the existing providerId and expectedRevision. Supply authenticationMode only for change. Show the local CLI command, then query get_compute_host_password_handoff. The password is entered in the local TTY and never sent in MCP JSON. Use test_compute_host when the user asks to check a host and report host-key or authentication handoffs without accepting them automatically. Use remove_compute_host only after checking its blocking jobs; an in-use host is retained and other Sessions are not altered.
 
 Notebook status includes Python and R. For a general setup request, report both without picking or installing a language. Check the requested language before research. With authorization, prepare that language using prepare_notebook_environment. Generate and keep an operationId before submitting. After a timeout or disconnect, call get_notebook_environment_operation with the same language and ID. To cancel, use cancel_notebook_environment_operation with that same target and check the result. Use repair_notebook_environment only for a requested repair of the selected app-managed default environment. Recheck readiness after installation: environment setup, binding approval and Notebook execution are separate. System dependencies, isolation and memory can still block execution independently.
 
@@ -395,6 +395,86 @@ const providerDraftInputMessage = (name, input) => {
       return 'For custom providers, provide baseUrl and protocol and omit vendorId and region.'
   }
   return undefined
+}
+
+const computeHandoffFields = {
+  handoffId: z.string().uuid(),
+  operationId: z.string().trim().min(1).max(255)
+}
+const sshHost = z.string().trim().min(1).max(256)
+const sshUsername = z.string().trim().min(1).max(256)
+const sshPort = z.number().int().min(1).max(65535)
+const existingComputeHost = {
+  ...computeHandoffFields,
+  providerId: z.string().trim().min(1).max(512),
+  expectedRevision: z.number().int().nonnegative()
+}
+const computePasswordHandoffSchema = z
+  .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('create'),
+      ...computeHandoffFields,
+      address: sshHost.describe('For create; provide address or sshAlias.').optional(),
+      sshAlias: sshHost.describe('For create; provide sshAlias or address.').optional(),
+      username: sshUsername,
+      port: sshPort,
+      displayName: z.string().trim().min(1).max(256).optional(),
+      executionMode: z.enum(['direct_ssh', 'slurm']).optional()
+    }),
+    z.strictObject({ action: z.literal('reset'), ...existingComputeHost }),
+    z.strictObject({
+      action: z.literal('change'),
+      ...existingComputeHost,
+      authenticationMode: z
+        .enum(['ssh_config', 'password'])
+        .describe('Required for change only. Omit authenticationMode for create and reset.'),
+      username: sshUsername.optional(),
+      port: sshPort.optional(),
+      identityFile: z.string().trim().min(1).max(4096).optional()
+    })
+  ])
+  .superRefine((input, context) => {
+    if (input.action === 'create' && !input.address && !input.sshAlias)
+      context.addIssue({
+        code: 'custom',
+        message: 'For create, provide address or sshAlias along with username and port.'
+      })
+  })
+
+const computePasswordInputMessage = (input, issues) => {
+  const action = input?.action
+  if (!['create', 'reset', 'change'].includes(action))
+    return 'Choose action create, reset, or change for the Compute Host handoff.'
+  const publicFields = [
+    'action',
+    'handoffId',
+    'operationId',
+    'address',
+    'sshAlias',
+    'displayName',
+    'executionMode',
+    'username',
+    'port',
+    'providerId',
+    'expectedRevision',
+    'authenticationMode',
+    'identityFile'
+  ]
+  const fields = [
+    ...new Set(
+      issues.flatMap((issue) =>
+        (issue.code === 'unrecognized_keys' ? issue.keys : issue.path.slice(0, 1)).filter((key) =>
+          publicFields.includes(key)
+        )
+      )
+    )
+  ]
+  const invalid = fields.length ? `Check ${fields.join(', ')}. ` : ''
+  if (action === 'create')
+    return `${invalid}For create, provide address or sshAlias, username and port. Password authentication is implicit; omit authenticationMode.`
+  if (action === 'reset')
+    return `${invalid}For reset, provide providerId and expectedRevision. Omit authenticationMode and connection fields.`
+  return `${invalid}For change, provide providerId, expectedRevision and authenticationMode (ssh_config or password).`
 }
 
 export const agentErrorDetails = (
@@ -1915,22 +1995,8 @@ const definitions = [
     name: 'set_compute_host_password',
     group: 'setup',
     description:
-      'Create a local hidden-input handoff for setting or rotating one SSH Compute Host password. The schema never accepts a password. Run the returned local CLI handoff in a TTY, then query the handoff ID for its secret-free result.',
-    inputSchema: z.strictObject({
-      action: z.enum(['create', 'reset', 'change']),
-      handoffId: z.string().uuid(),
-      operationId: z.string().trim().min(1).max(255),
-      providerId: safeId.optional(),
-      sshAlias: z.string().trim().min(1).max(256).optional(),
-      address: z.string().trim().min(1).max(256).optional(),
-      displayName: z.string().trim().min(1).max(256).optional(),
-      username: z.string().trim().min(1).max(256).optional(),
-      port: z.number().int().min(1).max(65535).optional(),
-      identityFile: z.string().trim().min(1).max(4096).optional(),
-      executionMode: z.enum(['direct_ssh', 'slurm']).optional(),
-      authenticationMode: z.enum(['ssh_config', 'password']).optional(),
-      expectedRevision: z.number().int().nonnegative().optional()
-    }),
+      'Prepare a local SSH credential handoff. Use action create for a new password-authenticated host: send address or sshAlias, username and port, and omit authenticationMode. Use reset with providerId and expectedRevision to rotate a password. Use change with providerId, expectedRevision and authenticationMode to switch modes. Always send handoffId and operationId. Give the user the returned command for their local TTY, then query the same handoff ID. Never send a password to this tool.',
+    inputSchema: computePasswordHandoffSchema,
     annotations: { ...setupWrite, idempotentHint: true, openWorldHint: false },
     exposure: { cli: true, mcp: true },
     serviceCapability: 'compute-hosts',
@@ -2144,7 +2210,11 @@ export const invokeAgentCapability = async (
   if (!args.success) {
     // Object refinements use messages authored by the capability, without echoing input values.
     const issue = args.error.issues.find(({ code, path }) => code === 'custom' && path.length === 0)
-    const message = issue?.message ?? providerDraftInputMessage(name, input)
+    const message =
+      issue?.message ??
+      (name === 'set_compute_host_password'
+        ? computePasswordInputMessage(input, args.error.issues)
+        : providerDraftInputMessage(name, input))
     throw new AgentError('invalid_request', {
       ...requestReferences(undefined, input),
       ...(message ? { message } : {})
