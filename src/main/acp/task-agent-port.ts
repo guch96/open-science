@@ -56,6 +56,7 @@ const toAcpPromptRequest = (request: TaskAgentPromptRequest): AcpPromptRequest =
   sessionId: request.sessionId,
   ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
   text: request.text,
+  ...(request.uploadReferences ? { referencedArtifacts: request.uploadReferences } : {}),
   ...(request.permissionPrompts ? { permissionPrompts: request.permissionPrompts } : {}),
   provenanceContext: request.provenanceContext,
   ...(request.turnIntent ? { turnIntent: request.turnIntent } : {}),

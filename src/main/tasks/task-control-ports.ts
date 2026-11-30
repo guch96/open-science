@@ -1,4 +1,5 @@
 export { TaskRunTracingError } from '../../shared/task-api'
+import type { ArtifactReference } from '../../shared/artifacts'
 import type {
   ListProjectFilesRequest,
   ProjectFilesPage,
@@ -17,6 +18,10 @@ type TaskControlPorts = {
     listFiles(request: ListProjectFilesRequest): Promise<ProjectFilesPage>
     readFile(request: ReadProjectFileRequest): Promise<ReadProjectFileResult>
     uploadFile?(request: UploadProjectFileRequest): Promise<UploadProjectFileResult>
+    resolveUploadReference?(
+      projectId: string,
+      versionId: string
+    ): Promise<ArtifactReference | undefined>
   }
   specialists: {
     resolve(reference: string): Promise<{ id: string }>

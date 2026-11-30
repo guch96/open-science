@@ -371,6 +371,45 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
     }
   })
 }
+
+it('validates exact upload versions before starting and passes only the resolved Project reference to the turn', async () => {
+  const reference = {
+    id: 'upload:file-1',
+    source: 'upload' as const,
+    sourceFileId: 'file-1',
+    versionId: 'version-old',
+    name: 'observations.csv',
+    path: 'upload-version:version-old'
+  }
+  const prompt = vi.fn<TaskAgentPort['prompt']>(async () => undefined)
+  const runner = createRunner({
+    resolveUploadReference: async (projectId, versionId) =>
+      projectId === project.id && versionId === reference.versionId ? reference : undefined,
+    agent: { prompt }
+  })
+  const request = { project: project.id, prompt: 'Analyze my CSV.' }
+  try {
+    for (const uploadVersionIds of [
+      ['foreign-version'],
+      ['version-old', 'version-old'],
+      ['/tmp/observations.csv']
+    ]) {
+      await expect(runner.startRun({ ...request, uploadVersionIds })).rejects.toMatchObject({
+        code: 'invalid_request'
+      })
+    }
+    expect(prompt).not.toHaveBeenCalled()
+    const run = await runner.startRun({ ...request, uploadVersionIds: ['version-old'] })
+    await expect(runner.waitForRun(run.id)).resolves.toMatchObject({ status: 'completed' })
+    expect(prompt).toHaveBeenCalledWith(
+      expect.objectContaining({ uploadReferences: [reference] }),
+      expect.anything()
+    )
+  } finally {
+    runner.dispose()
+  }
+})
+
 describe('TaskRunner', () => {
   it.each(['new', 'resumed', 'attached'])(
     'requires a durable request and scopes tracing to the %s Run',

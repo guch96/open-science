@@ -803,6 +803,7 @@ class HeadlessTaskApi {
         finalizeRun: (request: FinalizeRunArtifactsRequest) =>
           this.invoke('artifacts:finalize-run', request) as Promise<FinalizeRunArtifactsResult>
       },
+      resolveUploadReference: this.ports.controls?.projectFiles?.resolveUploadReference,
       previewResources: {
         acquire: (request) => this.acquirePreviewResource(request)
       },
@@ -1254,7 +1255,29 @@ class HeadlessTaskApi {
         'unsupported_capability',
         'Durable upload receipts are unavailable.'
       )
-    return this.projectFileUploads.submit(value, () => projectFiles.uploadFile!(value))
+    const uploaded = await this.projectFileUploads.submit(value, () =>
+      projectFiles.uploadFile!(value)
+    )
+    return this.withUploadInputNext(uploaded)
+  }
+
+  private withUploadInputNext(upload: UploadProjectFileResult): UploadProjectFileResult {
+    if (!this.supportsRunUploadInputs()) return upload
+    return {
+      ...upload,
+      next: [
+        {
+          action: 'start_run',
+          arguments: {
+            projectId: upload.projectId,
+            sessionId: upload.sessionId,
+            uploadVersionIds: [upload.sourceVersionId]
+          },
+          message:
+            'If the user requested analysis, pass uploadVersionIds as a start_run tool argument. Add a new research requestId and the user’s prompt. The service will prepare the exact upload for Notebook access.'
+        }
+      ]
+    }
   }
 
   async getProjectFileUpload(requestId: string): Promise<ProjectFileUploadOperation> {
@@ -1265,7 +1288,9 @@ class HeadlessTaskApi {
     const operation = await this.projectFileUploads?.get(requestId)
     if (!operation)
       throw new TaskRunnerError('submission_not_found', 'The upload request was not found.')
-    return operation
+    return operation.result
+      ? { ...operation, result: this.withUploadInputNext(operation.result) }
+      : operation
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
@@ -3318,6 +3343,10 @@ class HeadlessTaskApi {
     )
   }
 
+  supportsRunUploadInputs(): boolean {
+    return this.ports.controls?.projectFiles?.resolveUploadReference !== undefined
+  }
+
   supportsSubmissions(): boolean {
     return this.submissions !== undefined
   }
@@ -3365,7 +3394,11 @@ class HeadlessTaskApi {
     requestId: string,
     request: SubmitTaskRunRequest
   ): Promise<import('../../shared/task-api').TaskSubmission> {
-    if (request?.interactionMode === 'delegate' || request?.notebookRuntime !== undefined)
+    if (
+      request?.interactionMode === 'delegate' ||
+      request?.notebookRuntime !== undefined ||
+      request?.uploadVersionIds !== undefined
+    )
       this.requireTaskRelay()
     if (!this.submissions)
       throw new TaskRunnerError('submission_unavailable', 'Durable submissions are unavailable.')
@@ -3379,7 +3412,11 @@ class HeadlessTaskApi {
   }
 
   startRun(request: StartTaskRunRequest): Promise<TaskRun> {
-    if (request?.interactionMode === 'delegate' || request?.notebookRuntime !== undefined)
+    if (
+      request?.interactionMode === 'delegate' ||
+      request?.notebookRuntime !== undefined ||
+      request?.uploadVersionIds !== undefined
+    )
       this.requireTaskRelay()
     return this.runner.startRun(request)
   }

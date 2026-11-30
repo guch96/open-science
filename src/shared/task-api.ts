@@ -280,6 +280,8 @@ export type StartTaskRunRequest = {
   sessionId?: string
   cwd?: string
   notebookRuntime?: TaskNotebookRuntimeSelection
+  /** Exact existing Project upload versions attached to this turn. */
+  uploadVersionIds?: string[]
   permissionProfile?: PermissionProfileId
   /** Per-execution: deny unresolved human interactions instead of waiting. */
   permissionPrompts?: 'none'

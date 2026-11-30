@@ -883,6 +883,7 @@ export class OpenScienceClient {
         { code: 'unsupported_capability' }
       )
     }
+    if (request.uploadVersionIds !== undefined) this.#assertRunUploadInputs(bootstrap)
     return this.#putSubmission(
       'run-submissions',
       requestId,
@@ -974,6 +975,14 @@ export class OpenScienceClient {
     }
   }
 
+  #assertRunUploadInputs(bootstrap) {
+    if (!bootstrap.taskCapabilities?.includes('run-upload-inputs'))
+      throw new OpenScienceApiError(
+        'This server cannot attach exact upload versions to a Run on this connection. Update or use the local service before submitting.',
+        { code: 'unsupported_capability' }
+      )
+  }
+
   async startRun(request, options) {
     const deadline = Date.now() + resolveRequestTimeout(this.requestTimeoutMs, options?.timeoutMs)
     if (request.otelTraces !== undefined && !options?.requestId) {
@@ -986,9 +995,11 @@ export class OpenScienceClient {
       !options?.requestId &&
       (request.permissionPrompts === 'none' ||
         request.interactionMode === 'delegate' ||
-        request.notebookRuntime !== undefined)
+        request.notebookRuntime !== undefined ||
+        request.uploadVersionIds !== undefined)
     ) {
       const bootstrap = await this.health(beforeDeadline(options, deadline))
+      if (request.uploadVersionIds !== undefined) this.#assertRunUploadInputs(bootstrap)
       if (
         request.permissionPrompts === 'none' &&
         !bootstrap.taskCapabilities?.includes('permission-prompts-none')

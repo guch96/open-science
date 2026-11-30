@@ -634,6 +634,64 @@ async function resourceAgents(
   }
 }
 
+it('binds exact uploaded versions on a research submission through CLI and MCP', async () => {
+  const seen: unknown[] = []
+  const args = {
+    requestId: 'exact-inputs',
+    projectId: 'p1',
+    sessionId: 's1',
+    prompt: 'Analyze my CSV.',
+    uploadVersionIds: ['version-a', 'version-b']
+  }
+  const fixture = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (request.url === '/api/v1/projects' && request.method === 'GET') {
+      response.end(JSON.stringify({ data: [{ id: 'p1', name: 'Test Project' }] }))
+      return
+    }
+    expect(request.url).toBe('/api/v1/run-submissions/exact-inputs')
+    expect(request.method).toBe('PUT')
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    seen.push(JSON.parse(Buffer.concat(chunks).toString()))
+    response.end(JSON.stringify({ data: { requestId: args.requestId, status: 'pending' } }))
+  }
+  const agent = await resourceAgents(fixture, ['durable-submissions', 'run-upload-inputs'])
+  const mcp = await agent.mcp('start_run', args)
+  expect(mcp.isError).not.toBe(true)
+  expect(await agent.cli('start_run', args)).toEqual(mcp.structuredContent)
+  await runCli([
+    'run',
+    '--profile',
+    agent.profile,
+    '--project',
+    'p1',
+    '--session',
+    's1',
+    '--request-id',
+    args.requestId,
+    '--prompt',
+    args.prompt,
+    '--json',
+    '--upload-version',
+    'version-a',
+    '--upload-version',
+    'version-b'
+  ])
+  expect(seen).toEqual(
+    Array(3).fill({
+      project: 'p1',
+      sessionId: 's1',
+      prompt: args.prompt,
+      uploadVersionIds: args.uploadVersionIds
+    })
+  )
+  const old = await resourceAgents(fixture, ['durable-submissions'])
+  expect((await old.cliError('start_run', args)).error).toMatchObject({
+    code: 'unsupported_capability'
+  })
+  expect(seen).toHaveLength(3)
+})
+
 it('reuses a healthy service through CLI start_service without a caller signal', async () => {
   const root = await mkdtemp(join(tmpdir(), 'osci-cli-start-signal-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))

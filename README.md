@@ -279,8 +279,10 @@ Use this order when an Agent handles a package:
 
 For a new local dataset, use Research MCP's `upload_project_file` or
 `open-science project file upload <absolute-path> --project <id> --session <id> --request-id <id>`.
-The target Session must be writable. Keep the returned file/version IDs for research, and query
-`get_project_file_upload` with the original request ID after a timeout or disconnect. To open a
+The target Session must be writable. Pass the returned `sourceVersionId` in
+`start_run.uploadVersionIds` or `open-science run --upload-version <id>`. The service validates the
+version in the selected Project and prepares it for Notebook access. After a timeout or disconnect,
+query `get_project_file_upload` with the original upload request ID. To open a
 Session in the local browser, use Core MCP's `open_session` or
 `open-science session open --project <id> --session <id>` after the user requests it. These opening
 actions establish local browser authentication without returning its token in the Agent response.

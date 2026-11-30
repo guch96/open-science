@@ -1572,9 +1572,18 @@ Research MCP provides `upload_project_file` with `projectId`, `sessionId`, `sour
 `requestId`, and `get_project_file_upload` with `requestId`. The local bearer-authenticated service
 streams the selected regular file into its existing upload store. The completed receipt includes
 `sourceFileId`, `sourceVersionId`, `name`, `sizeBytes`, and SHA-256 `checksum`. Use
-`list_project_files` and `read_project_file` to check that exact version. When continuing research,
-include those identifiers in the prompt so the research Agent can use the existing
-`host.artifactPath(sourceVersionId)` mechanism to stage the version for Notebook access.
+`list_project_files` and `read_project_file` to check that exact version. Submit it in
+`start_run.uploadVersionIds` to attach it to the research turn. The CLI equivalent is:
+
+```bash
+open-science run --project <project-id> --session <session-id> \
+  --upload-version <source-version-id> --prompt "Analyze the uploaded CSV"
+```
+
+Repeat `--upload-version` for multiple inputs. Supply 1–16 unique upload version IDs.
+The local service validates each version in the selected Project, stages it for the Notebook and
+provides the prepared input path. An older service rejects this option before submitting.
+Notebook permission and approval still apply.
 
 Keep the request ID before submission. After a timeout or disconnect, query the original operation
 before retrying. A completed request returns the original version even after a service restart.

@@ -82,7 +82,7 @@ Commands:
   project update <id-or-name> [--name <name>] [--description <text>] [--agent-context <text> | --agent-context-file <path> | --clear-agent-context]
   project session-defaults show <id-or-name>  Automation new-session defaults
   project session-defaults update <id-or-name> [session options]
-  run --project <id-or-name> (--prompt <text> | --prompt-file <path>) [--compute-host <provider-id>] [--wait]
+  run --project <id-or-name> (--prompt <text> | --prompt-file <path>) [--upload-version <id>] [--compute-host <provider-id>] [--wait]
   run status <run-id> | --request-id <request-id>
   run wait <run-id> | --request-id <request-id> [--timeout-ms <ms>]
   run cancel <run-id>
@@ -136,6 +136,7 @@ Options:
   --model <model-id>       Main model
   --provider-default-model Follow the provider-owned default model
   --reasoning-effort <effort>  default, low, medium, high, xhigh, or max
+  --upload-version <id>  Attach an exact Project upload version to this Run (repeatable)
   --skill <id>           Force-load a skill for this run (repeatable)
   --compute-host <provider-id>  Select a Compute Host execution target (repeatable)
   --enable-compute-host <provider-id>  Enable a Compute Host without selecting it (repeatable)
@@ -475,6 +476,11 @@ export const parseCliArgs = (argv) => {
       const value = args.shift()
       if (!value) throw new CliUsageError('--skill requires a value.')
       options.skills = [...(options.skills ?? []), value]
+    } else if (arg === '--upload-version') {
+      const value = args.shift()
+      if (!value || !/^[A-Za-z0-9_-]{1,256}$/u.test(value))
+        throw new CliUsageError('--upload-version requires an exact upload version ID.')
+      options.uploadVersionIds = [...(options.uploadVersionIds ?? []), value]
     } else if (arg === '--compute-host') {
       const value = args.shift()
       if (!value) throw new CliUsageError('--compute-host requires a value.')
@@ -771,7 +777,8 @@ export const parseCliArgs = (argv) => {
     ['--plan-first', options.planFirst],
     ['--permission-prompts', options.permissionPrompts !== undefined],
     ['--interaction-mode', options.interactionMode !== undefined],
-    ['--skill', options.skills !== undefined]
+    ['--skill', options.skills !== undefined],
+    ['--upload-version', options.uploadVersionIds !== undefined]
   ]
   for (const [label, present] of runOnlyOptions) {
     if (present && !isRun) {
@@ -2689,6 +2696,7 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
               ...(options.session ? { sessionId: options.session } : {}),
               ...(options.approvalProfile ? { permissionProfile: options.approvalProfile } : {}),
               ...(options.skills?.length ? { skillIds: options.skills } : {}),
+              ...(options.uploadVersionIds ? { uploadVersionIds: options.uploadVersionIds } : {}),
               ...(options.permissionPrompts
                 ? { permissionPrompts: options.permissionPrompts }
                 : {}),

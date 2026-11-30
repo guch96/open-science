@@ -26,7 +26,7 @@ const result: UploadProjectFileResult = {
   status: 'completed'
 }
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-const createApi = async (uploadFile = vi.fn(async () => result)) => ({
+const createApi = async (uploadFile = vi.fn(async () => result), supportsRunInput = false) => ({
   uploadFile,
   api: new HeadlessTaskApi(
     {
@@ -37,7 +37,8 @@ const createApi = async (uploadFile = vi.fn(async () => result)) => ({
         projectFiles: {
           listFiles: vi.fn(),
           readFile: vi.fn(),
-          uploadFile
+          uploadFile,
+          ...(supportsRunInput ? { resolveUploadReference: vi.fn() } : {})
         }
       }
     },
@@ -54,6 +55,28 @@ describe('HeadlessTaskApi project upload', () => {
     expect(await Promise.all([call(), call()])).toEqual([result, result])
     expect(await call()).toEqual(result)
     expect(uploadFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns exact research input arguments from completed and recovered uploads', async () => {
+    const { api } = await createApi(undefined, true)
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+    const next = [
+      {
+        action: 'start_run',
+        arguments: {
+          projectId: request.projectId,
+          sessionId: request.sessionId,
+          uploadVersionIds: [result.sourceVersionId]
+        },
+        message: expect.stringContaining('uploadVersionIds')
+      }
+    ]
+    const completed = await api.runWithCallerContext(caller, () => api.uploadProjectFile(request))
+    expect(completed).toEqual({ ...result, next })
+    const recovered = await api.runWithCallerContext(caller, () =>
+      api.getProjectFileUpload(request.requestId)
+    )
+    expect(recovered.result).toEqual(completed)
   })
 
   it('rejects requestId reuse with different request details', async () => {

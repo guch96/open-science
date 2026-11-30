@@ -19,6 +19,7 @@ import {
 import type { ArtifactVersionDescriptor } from '../../shared/artifact-provenance'
 import type {
   ArtifactFile,
+  ArtifactReference,
   FinalizeRunArtifactsRequest,
   FinalizeRunArtifactsResult,
   ResolveArtifactVersionDescriptorsRequest
@@ -240,6 +241,7 @@ type TaskAgentPromptRequest = {
   provenanceContext: AgentTurnProvenanceContext
   text: string
   notebookRuntime?: StartTaskRunRequest['notebookRuntime']
+  uploadReferences?: ArtifactReference[]
   notebookContinuation?: NotebookTaskContinuationOperation
   turnIntent?: 'plan-first'
   skillIds?: string[]
@@ -330,6 +332,10 @@ type TaskRunnerDependencies = {
   reviewer: TaskReviewerPort
   computePreferences: TaskComputePreferencePort
   settings: TaskSettingsPort
+  resolveUploadReference?(
+    projectId: string,
+    versionId: string
+  ): Promise<ArtifactReference | undefined>
   isSessionBusy?: (projectId: string, sessionId: string) => boolean
   runWithLifecycleContext<Result>(operation: () => Result): Result
   runJournal?: TaskRunJournal
@@ -1604,6 +1610,17 @@ class TaskRunner {
       request.cwd === undefined ? undefined : await canonicalizeTaskWorkingDirectory(request.cwd)
     let normalizedRequest: StartTaskRunRequest = cwd === undefined ? request : { ...request, cwd }
 
+    const versions = request.uploadVersionIds
+    if (
+      versions !== undefined &&
+      (!Array.isArray(versions) ||
+        versions.length < 1 ||
+        versions.length > 16 ||
+        versions.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/u.test(id)) ||
+        new Set(versions).size !== versions.length)
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Supply 1–16 unique exact upload version IDs.')
+    }
     const project = await this.resolveProject(request.project)
     if (project.archivedAt !== undefined) {
       throw new TaskRunnerError('project_archived', archiveAvailabilityMessage('project-archived'))
@@ -1733,6 +1750,25 @@ class TaskRunner {
         )
       }
     }
+    const uploadReferences =
+      versions &&
+      (await Promise.all(
+        versions.map(async (versionId) => {
+          const resolve = this.dependencies.resolveUploadReference
+          if (!resolve)
+            throw new TaskRunnerError(
+              'unsupported_capability',
+              'Run upload inputs are unavailable.'
+            )
+          const reference = await resolve(project.id, versionId)
+          if (!reference)
+            throw new TaskRunnerError(
+              'invalid_request',
+              'An uploaded file version is unavailable in the selected Project.'
+            )
+          return reference
+        })
+      ))
     const userMessageId = this.dependencies.createId()
     const runId = this.dependencies.createId()
     if (existing) this.reserveSession(existing.id, runId)
@@ -1867,7 +1903,8 @@ class TaskRunner {
       prepared.contextReset,
       prepared.resumeFallback,
       prepared.persistOnPromptAdmission,
-      continuation
+      continuation,
+      uploadReferences
     ).finally(() => {
       this.releaseSession(session.id, runId)
       if (run.status !== 'running') this.publishProgress(run, run.status)
@@ -2649,7 +2686,8 @@ class TaskRunner {
     contextReset?: boolean,
     resumeFallback?: TaskAgentPromptRequest['resumeFallback'],
     persistOnPromptAdmission = false,
-    notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>
+    notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>,
+    uploadReferences?: ArtifactReference[]
   ): Promise<void> {
     let promptError: unknown
     let admissionPersistenceError: unknown
@@ -2672,6 +2710,7 @@ class TaskRunner {
           promptMessageId,
           provenanceContext,
           text: prompt,
+          ...(uploadReferences ? { uploadReferences } : {}),
           ...(request.notebookRuntime ? { notebookRuntime: request.notebookRuntime } : {}),
           ...(notebookContinuation
             ? {

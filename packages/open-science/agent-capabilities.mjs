@@ -587,11 +587,20 @@ registerResource(
 registerResource(
   'start_run',
   'research',
-  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect. Uses the configured permissions and can incur model charges.',
+  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. When using an uploaded file, pass its exact sourceVersionId from the upload receipt or project file list in uploadVersionIds. The service stages those files for the Notebook. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect. Uses the configured permissions and can incur model charges.',
   {
     requestId,
     projectId,
     prompt: id('Research instructions.'),
+    uploadVersionIds: z
+      .array(z.string().regex(/^[A-Za-z0-9_-]{1,256}$/u))
+      .min(1)
+      .max(16)
+      .refine((ids) => new Set(ids).size === ids.length, 'Upload version IDs must be unique.')
+      .describe(
+        'Exact sourceVersionId values of same-Project uploaded files to attach to this Run.'
+      )
+      .optional(),
     sessionId: sessionId.optional(),
     cwd: id(
       'An existing working directory on the Open-Science host. Omit to use the Project or existing Session default.'

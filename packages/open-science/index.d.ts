@@ -417,6 +417,8 @@ export type RunRequest = {
   cwd?: string
   sessionId?: string
   notebookRuntime?: NotebookRuntimeSelection
+  /** Exact same-Project uploaded file version IDs to attach to this research turn. */
+  uploadVersionIds?: string[]
   permissionProfile?: PermissionProfile
   skillIds?: string[]
   turnIntent?: TurnIntent
@@ -1334,6 +1336,14 @@ export class OpenScienceClient {
     sizeBytes: number
     checksum: string
     status: 'completed'
+    /** Suggested arguments when the user requested analysis. Add a new requestId and prompt. */
+    next?: [
+      {
+        action: 'start_run'
+        arguments: { projectId: string; sessionId: string; uploadVersionIds: string[] }
+        message: string
+      }
+    ]
   }>
   getProjectFileUpload(
     requestId: string,

@@ -210,6 +210,7 @@ type WebServerOptions = {
         HeadlessTaskApi,
         | 'releaseRemoteClient'
         | 'supportsSubmissions'
+        | 'supportsRunUploadInputs'
         | 'submitRun'
         | 'getSubmission'
         | 'supportsNotebookContinuation'
@@ -2572,6 +2573,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(!externalAuthorization && options.tasks.prepareNotebookEnvironment
                     ? ['notebook-setup']
+                    : []),
+                  ...(auth.localBearer && options.tasks.supportsRunUploadInputs?.()
+                    ? ['run-upload-inputs']
                     : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookRuntimeSelection?.()
                     ? ['notebook-runtime-selection']

@@ -112,6 +112,14 @@ export type UploadProjectFileResult = {
   sizeBytes: number
   checksum: string
   status: 'completed'
+  /** Suggested arguments when the user requested analysis. Add a new requestId and prompt. */
+  next?: [
+    {
+      action: 'start_run'
+      arguments: { projectId: string; sessionId: string; uploadVersionIds: string[] }
+      message: string
+    }
+  ]
 }
 
 export type ProjectFileUploadOperation = {
