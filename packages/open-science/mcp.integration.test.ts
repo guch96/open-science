@@ -785,7 +785,9 @@ it('distinguishes the selected CLI, authenticated old backend, and grouped MCP p
       }
     }
   })
-  expect(JSON.parse((await runCli(['status', '--profile', agent.profile, '--json'])).stdout)).toMatchObject({
+  expect(
+    JSON.parse((await runCli(['status', '--profile', agent.profile, '--json'])).stdout)
+  ).toMatchObject({
     upgrade: {
       installation: { version, cliPath: cli },
       backend: { version: '0.1.0' },
@@ -843,7 +845,7 @@ it('reports OpenScience App holds and persistent running through real Core stdio
   expect(await agent.cli('get_service_status')).toEqual(status.structuredContent)
 })
 
-it('reports an older service cannot be force-stopped through CLI and Core stdio', async () => {
+it('reports an older service cannot be force-stopped or safely restarted through CLI and Core stdio', async () => {
   const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
   const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
   const mutations: string[] = []
@@ -904,6 +906,32 @@ it('reports an older service cannot be force-stopped through CLI and Core stdio'
   })
   expect(await cliError(['stop', '--force', '--profile', agent.profile, '--json'])).toMatchObject({
     error: { code: 'legacy_force_stop_unsupported' },
+    exitCode: 1
+  })
+  const forceRestart = await core.callTool({ name: 'restart_service', arguments: args })
+  expect(forceRestart.isError).toBe(true)
+  expect(forceRestart.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  const restartArgs = { ...args, mode: 'normal' }
+  const restart = await core.callTool({ name: 'restart_service', arguments: restartArgs })
+  expect(restart.isError).toBe(true)
+  expect(restart.structuredContent).toMatchObject({
+    error: {
+      code: 'restart_admission_unavailable',
+      message: expect.stringMatching(/cannot confirm a safe restart.*separately authorize/),
+      retryable: false,
+      requiresUser: true,
+      next: [{ action: 'get_service_status' }]
+    }
+  })
+  expect(await agent.cliError('restart_service', restartArgs)).toEqual({
+    ...restart.structuredContent,
+    exitCode: 1
+  })
+  expect(await cliError(['restart', '--profile', agent.profile, '--json'])).toMatchObject({
+    error: {
+      code: 'restart_admission_unavailable',
+      message: expect.stringMatching(/cannot confirm a safe restart.*normal stop/)
+    },
     exitCode: 1
   })
   expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toEqual(

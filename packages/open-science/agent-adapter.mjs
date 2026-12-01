@@ -48,7 +48,7 @@ Use \`get_service_status\` to inspect the selected Profile without starting the 
 
 For an authorized npm upgrade, use get_service_status and check_service_upgrade for the installation configured in this host. Resolve each listed Profile before changing the installation. An upgrade request covers an orderly restart of the selected Profile when idle. Obtain separate authorization for other Profiles or for interruption of active work. Use stop_service with mode normal and requireIdle true for an orderly stop that leaves the service down during npm replacement. Recheck check_service_upgrade immediately before updating. Apply the update using the same npm prefix and install scope, then start the original Profile from the replacement CLI. If the installation or Profile is uncertain, ask for the missing context. Use the Desktop updater for a Desktop-owned installation or an update in progress.
 
-If the user already updated npm, compare the live backend with the actual disk installation. Use restart_service with the current instance and the user's authorization when a compatible newer replacement is present. When an old MCP lacks diagnostics or restart_service, use the replacement CLI's status --json and restart for that same Profile. Update a host configuration pinned to an older npx package or CLI path before reconnecting. If the backend is newer, update the client to match. Query the original request, Run or operation ID after an interruption.
+If the user already updated npm, compare the live backend with the actual disk installation. Use restart_service with the current instance and the user's authorization when a compatible newer replacement is present. When an old MCP lacks diagnostics or restart_service, use the replacement CLI's status --json and restart for that same Profile. Update a host configuration pinned to an older npx package or CLI path before reconnecting. If the backend is newer, update the client to match. If a service started through the host reports stopped as soon as the host turn or MCP connection ends, ask the user to run the selected installation’s CLI with start --no-open --profile <path> in their own terminal. Recheck that Profile and its backend version before opening a Session or resuming work. Query the original request, Run or operation ID after an interruption.
 
 After the backend is verified, reload all three Open-Science MCP servers through the host's supported control. If that control is unavailable, ask the user to reload the servers or restart the host. Check initialize and tools/list on this host's Core, Research and Literature connections, including the expected versions and capabilities. A local heartbeat and toolsListed are supporting observations of a process, not proof that this host selected it. Report which connections remain pending and treat the upgrade as complete only after the host checks pass.
 
@@ -127,6 +127,11 @@ const policies = {
     'deployment',
     'Could not confirm standalone startup. Check the service status and startup log.',
     { action: 'service_status', executable: 'open-science', argv: ['status', '--json'] }
+  ],
+  restart_admission_unavailable: [
+    'service',
+    'This service cannot confirm a safe restart. Check the current instance. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, ask the user to separately authorize a normal stop of the observed instance, which may interrupt tasks. Start the same Profile only after its exit is confirmed.',
+    { action: 'get_service_status' }
   ],
   service_stop_unconfirmed: [
     'service',
@@ -554,6 +559,7 @@ export const agentErrorDetails = (
       'access_denied',
       'unsupported_capability',
       'legacy_force_stop_unsupported',
+      'restart_admission_unavailable',
       'runtime_unavailable',
       'configuration_conflict'
     ].includes(code)

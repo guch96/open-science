@@ -521,7 +521,13 @@ If you already installed the update, use the replacement CLI to run
 observed instance. An orderly restart checks task activity and waits for the old backend to exit.
 If it reports active work, unknown activity, or a pending shutdown, wait or follow the returned
 recovery instruction. Force requires the user's explicit choice for the observed generation.
+If the older service returns `restart_admission_unavailable`, stop a Desktop-owned service
+from Desktop. For a standalone service, a normal stop can interrupt tasks and needs separate
+authorization. Recheck the same Profile and confirm the old instance exited before starting it again.
 If the backend is newer, bring the CLI and MCP forward to match.
+If the new backend stops when the host turn or MCP connection ends, run the selected installation's
+`open-science start --no-open --profile <path>` in your own terminal. Recheck the running instance
+and version before resuming work or opening the Session.
 
 For an authorized npm update, first run the read-only check for the actual installation:
 

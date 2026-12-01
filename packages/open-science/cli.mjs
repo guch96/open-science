@@ -1330,6 +1330,14 @@ export const toAgentStopServiceResult = (result, { mode, instance } = {}) => {
   }
 }
 
+const restartAdmissionUnavailable = () =>
+  Object.assign(
+    new Error(
+      'This service cannot confirm a safe restart. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, explicitly authorize a normal stop for the same Profile, which may interrupt tasks. Confirm exit before starting it again.'
+    ),
+    { code: 'restart_admission_unavailable' }
+  )
+
 export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
   if (!state) {
@@ -1347,6 +1355,17 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   const status = options.requireIdle
     ? await requestLifetime(state.configRoot, 'status', deps.fetch)
     : undefined
+  if (
+    options.requireIdle &&
+    status &&
+    options.instance &&
+    (status.pid !== options.instance.pid ||
+      (options.instance.generation && options.instance.generation !== status.lifetime?.generation))
+  )
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
   const service = await requestLifetime(
     state.configRoot,
     options.requireIdle
@@ -1400,13 +1419,7 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     )
     return result
   }
-  if (options.requireIdle)
-    throw Object.assign(
-      new Error(
-        'This older service cannot prove safe restart admission. Stop it from its original App or update the service first.'
-      ),
-      { code: 'restart_admission_unavailable' }
-    )
+  if (options.requireIdle) throw restartAdmissionUnavailable()
   if (options.force)
     throw Object.assign(
       new Error(
@@ -1475,11 +1488,7 @@ export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
   if (!state) throw new Error('Open-Science is not running.')
   const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
   const observed = await requestLifetime(state.configRoot, 'status', deps.fetch)
-  if (!observed?.lifetime || !observed.identity)
-    throw Object.assign(
-      new Error('The selected service cannot prove its current restart generation.'),
-      { code: 'restart_admission_unavailable' }
-    )
+  if (!observed?.lifetime || !observed.identity) throw restartAdmissionUnavailable()
   const instance = {
     pid: observed.pid,
     port: state.port,
@@ -1953,14 +1962,15 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     )
     return { configRoot: state.configRoot, state, started: true }
   }
-  const stopService = async ({ mode, instance, signal } = {}) => {
+  const stopService = async ({ mode, instance, requireIdle, signal } = {}) => {
     const result = await stopCommand(
       {
         configRoot: options.configRoot,
         force: mode === 'force',
         json: true,
         signal,
-        instance
+        instance,
+        requireIdle
       },
       {
         ...DEFAULT_DEPS,

@@ -171,6 +171,10 @@ export const stopService = async ({
     throw Object.assign(new Error('A current service instance (PID and port) is required.'), {
       code: 'invalid_request'
     })
+  if (requireIdle && mode === 'force' && !instance.generation)
+    throw Object.assign(new Error('Force restart requires the observed service generation.'), {
+      code: 'invalid_request'
+    })
   const state = await findServiceState({ override: configRoot })
   if (!state || !isAlive(state.pid)) return { status: 'already-stopped', mode, instance: null }
   if (typeof stop !== 'function')
@@ -186,5 +190,13 @@ export const stopService = async ({
       code: 'state_conflict',
       status: 409
     })
-  return stop({ mode, instance: current, requireIdle: requireIdle === true, signal })
+  return stop({
+    mode,
+    instance:
+      requireIdle && instance.generation
+        ? { ...current, generation: instance.generation }
+        : current,
+    requireIdle: requireIdle === true,
+    signal
+  })
 }
