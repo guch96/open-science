@@ -1,5 +1,10 @@
 export function requestExistingRuntimeWeb(
-  options: { configRoot?: string; port?: number; credentialStore?: 'os' | 'file' },
+  options: {
+    configRoot?: string
+    port?: number
+    credentialStore?: 'os' | 'file'
+    expectedVersion?: string
+  },
   fetch?: typeof globalThis.fetch
 ): Promise<string | undefined>
 

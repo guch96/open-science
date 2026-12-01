@@ -62,6 +62,7 @@ export async function startRuntimeControl(
         JSON.stringify({
           generation,
           pid: process.pid,
+          ...(desktop?.version ? { appVersion: desktop.version } : {}),
           ...(service
             ? {
                 entryPath: service.entryPath,

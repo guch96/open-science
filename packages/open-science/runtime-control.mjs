@@ -193,6 +193,29 @@ export async function requestExistingRuntimeWeb(options, fetch = globalThis.fetc
       if (!ownerResponse.ok) continue
       const owner = await ownerResponse.json()
       if (owner.generation !== record.generation || owner.pid !== record.pid) continue
+      if (
+        options.expectedVersion &&
+        owner.appVersion &&
+        owner.appVersion !== options.expectedVersion
+      ) {
+        throw Object.assign(
+          new Error(
+            `The running Open-Science backend is ${owner.appVersion}, but this installation is ${options.expectedVersion}. Restart the matching Profile before continuing.`
+          ),
+          {
+            code: 'service_version_mismatch',
+            details: {
+              code: 'service_version_mismatch',
+              category: 'deployment',
+              message:
+                'The running backend does not match the selected installation. Check the Profile and restart it when safe.',
+              requiresUser: true,
+              retryable: false,
+              next: [{ action: 'restart_service', profile: configRoot }]
+            }
+          }
+        )
+      }
       await verifyOwnerRoot(owner, record, configRoot)
       if (options.credentialStore === undefined) {
         const response = await fetch(
@@ -208,7 +231,8 @@ export async function requestExistingRuntimeWeb(options, fetch = globalThis.fetc
         const result = await response.json()
         if (result.generation !== record.generation || result.pid !== record.pid) continue
       }
-    } catch {
+    } catch (error) {
+      if (error?.code === 'service_version_mismatch') throw error
       continue
     }
     if (options.credentialStore !== undefined)
