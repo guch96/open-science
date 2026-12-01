@@ -511,17 +511,49 @@ open-science runtime list --json
 
 ## Upgrading installations
 
-Stop the backend before upgrading an installation, then restart it with the same profile.
-For a global npm installation:
+Use the Open-Science CLI configured in your MCP host. Run `open-science status --json`
+on the same Profile to compare the on-disk installation, running backend, and the observed
+Core, Research, and Literature processes. Add `--check-updates` only when checking npm's
+latest release. Local diagnostics still work when the registry is unavailable.
+
+If you already installed the update, use the replacement CLI to run
+`open-science restart --no-open --profile <path>`, or use Core `restart_service` with the
+observed instance. An orderly restart checks task activity and waits for the old backend to exit.
+If it reports active work, unknown activity, or a pending shutdown, wait or follow the returned
+recovery instruction. Force requires the user's explicit choice for the observed generation.
+If the backend is newer, bring the CLI and MCP forward to match.
+
+For an authorized npm update, first run the read-only check for the actual installation:
 
 ```bash
-open-science stop
-npm install --global @aipoch/open-science@latest
-open-science start --no-open
+open-science tools call check_service_upgrade --profile <path> --json
 ```
 
-Stop every profile started by that installation before updating it; use `--config-root` for
-custom profiles. To uninstall, stop those services and run
+Core MCP exposes the same check. It lists Profiles with live runtime registrations for this
+installation. Wait for active work, and get separate authorization before stopping any other
+Profile or interrupting a task. Use `open-science stop --require-idle --profile <path>` or
+`stop_service` with normal mode and `requireIdle: true` to stop an idle Profile and leave it
+down during replacement. If the old service cannot verify activity, use its original App or
+resolve the reported blockage. Stop only the Profile whose identity and authorization you have
+verified. Resolve unconfirmed installation associations before updating.
+
+Recheck for live registrations immediately before replacing files, and keep other clients from
+starting the installation during the update. When the check returns `ready_for_npm`, use the
+same npm install scope and prefix that own this CLI. For example, for a confirmed global install:
+
+```bash
+npm install --global @aipoch/open-science@latest
+open-science start --no-open --profile <path>
+```
+
+After startup, check the running version and instance again. Use the host's MCP reload control,
+or restart the host if it cannot reload MCP. Update any pinned npx version or old executable
+path, then reconnect all three servers. Verify each server's initialize version and `tools/list`
+in the host, including any capability required by the current task. The backend restart
+and the host's MCP reconnect complete independently. If a request was interrupted, query its
+original request, Run, or operation ID before continuing.
+
+To uninstall, stop the services using that installation and run
 `npm uninstall --global @aipoch/open-science`. Research data and credentials are retained.
 See [release compatibility](https://github.com/aipoch/open-science/blob/main/docs/compatibility.md)
 before downgrading; reinstalling an older package does not undo data migrations.

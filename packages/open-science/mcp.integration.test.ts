@@ -21,6 +21,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
+import { protectInstallationStartup } from './installation-startup.cjs'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -116,6 +117,63 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
   expect(names[1]).toContain('upload_project_file')
   expect(names[0]).not.toContain('upload_project_file')
   expect(names[2]).not.toContain('upload_project_file')
+})
+
+it('checks npm replacement against live installation leases in other Profiles without stopping them', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'osci-npm-upgrade-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const profile = join(root, 'selected')
+  const otherProfile = join(root, 'other')
+  const installationState = join(root, 'installations')
+  const backend = resolve('out/backend/index.cjs')
+  const lease = protectInstallationStartup(backend, otherProfile, installationState)
+  cleanup.push(async () => lease.release())
+  const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installationState }
+  const core = await connectMcp(profile, env, cli, 'core')
+  const check = () => core.callTool({ name: 'check_service_upgrade', arguments: {} })
+
+  expect((await check()).structuredContent).toMatchObject({
+    result: {
+      status: 'blocked',
+      profiles: [
+        { profile: expect.stringMatching(/[/\\]other$/), selected: false, activity: 'unknown' }
+      ]
+    }
+  })
+
+  const { stdout } = await runCli(
+    ['tools', 'call', 'check_service_upgrade', '--profile', profile, '--json'],
+    '{}',
+    env
+  )
+  expect(JSON.parse(stdout)).toMatchObject({ result: { status: 'blocked' } })
+
+  lease.release()
+  expect((await check()).structuredContent).toMatchObject({
+    result: { profiles: [] }
+  })
+})
+
+it('reports only the grouped MCP processes whose actual tool lists the host has fetched', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-upgrade-tool-list-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const core = await connectMcp(profile, undefined, cli, 'core')
+  const research = await connectMcp(profile, undefined, cli, 'research')
+  const literature = await connectMcp(profile, undefined, cli, 'literature')
+  await core.listTools()
+  await research.listTools()
+  const read = () => core.callTool({ name: 'list_capabilities', arguments: {} })
+  const partial = (await read()).structuredContent
+  expect(partial).toMatchObject({
+    result: { mcp: { groups: { core: { toolsListed: true }, research: { toolsListed: true } } } }
+  })
+  expect(partial).not.toMatchObject({
+    result: { mcp: { groups: { literature: { toolsListed: true } } } }
+  })
+  await literature.listTools()
+  expect((await read()).structuredContent).toMatchObject({
+    result: { mcp: { groups: { literature: { toolsListed: true } } } }
+  })
 })
 
 it('transports a Session file upload through CLI and real Research MCP', async () => {

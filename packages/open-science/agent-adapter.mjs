@@ -20,19 +20,15 @@ import {
   providerTerminalAction,
   setupAction
 } from './agent-setup-action.mjs'
-import {
-  MCP_GROUP_IDS,
-  capabilityBelongsToMcpGroup,
-  mcpGroupForCapability
-} from './agent-mcp-groups.mjs'
-import { mcpCapabilityDigest, readMcpGroupStatus } from './agent-mcp-readiness.mjs'
+import { capabilityBelongsToMcpGroup, mcpGroupForCapability } from './agent-mcp-groups.mjs'
+import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
+import { checkServiceUpgrade } from './agent-upgrade-plan.mjs'
 import { connectToOpenScience } from './index.mjs'
 import {
   getServiceStatus,
   startService as startLocalService,
   stopService as stopLocalService
 } from './service-control.mjs'
-import { describeUpgradeStatus } from './upgrade-diagnostics.mjs'
 
 export const agentGuideUri = 'openscience://agent/guide'
 export const agentGuide = `# Open-Science for external agents
@@ -44,6 +40,12 @@ Install Open-Science with the application's installer or npm package. Start the 
 If Open-Science is not installed, ask whether the user wants Desktop or CLI. Desktop installation does not imply that CLI or MCP is available: on macOS and Linux, install the launcher from Settings > General > Command line tool, add its directory to PATH, open a new terminal, and recheck \`open-science version --json\`. On Windows, recheck the launcher in a new terminal after installation. Prefer Core MCP, then CLI, then Desktop's manual import. Installation, import, Fork and execution are separate user decisions.
 
 Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Verified \`lifetime\` shows Open-Science App sessions (\`apps\`), persistent running (\`explicit\`), and whether shutdown is in progress (\`stopping\`); \`unknown\` means those facts are unconfirmed. Check active work separately. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
+
+For an authorized npm upgrade, use get_service_status and check_service_upgrade for the installation configured in this host. Resolve each listed Profile before changing the installation. An upgrade request covers an orderly restart of the selected Profile when idle. Obtain separate authorization for other Profiles or for interruption of active work. Use stop_service with mode normal and requireIdle true for an orderly stop that leaves the service down during npm replacement. Recheck check_service_upgrade immediately before updating. Apply the update using the same npm prefix and install scope, then start the original Profile from the replacement CLI. If the installation or Profile is uncertain, ask for the missing context. Use the Desktop updater for a Desktop-owned installation or an update in progress.
+
+If the user already updated npm, compare the live backend with the actual disk installation. Use restart_service with the current instance and the user's authorization when a compatible newer replacement is present. When an old MCP lacks diagnostics or restart_service, use the replacement CLI's status --json and restart for that same Profile. Update a host configuration pinned to an older npx package or CLI path before reconnecting. If the backend is newer, update the client to match. Query the original request, Run or operation ID after an interruption.
+
+After the backend is verified, reload all three Open-Science MCP servers through the host's supported control. If that control is unavailable, ask the user to reload the servers or restart the host. Check initialize and tools/list on this host's Core, Research and Literature connections, including the expected versions and capabilities. A local heartbeat and toolsListed are supporting observations of a process, not proof that this host selected it. Report which connections remain pending and treat the upgrade as complete only after the host checks pass.
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
 
@@ -504,12 +506,6 @@ export const agentErrorDetails = (
   { capability, configRoot, readOnly, connected, args = {} } = {}
 ) => {
   if (error instanceof AgentError)
-    return { ...error.details, ...requestReferences(error.details, args) }
-  if (
-    error?.details &&
-    (error.code === 'service_version_mismatch' ||
-      error.code === 'session_browser_capability_missing')
-  )
     return { ...error.details, ...requestReferences(error.details, args) }
   const status = error?.status
   const known = Object.hasOwn(policies, error?.code)
@@ -1679,30 +1675,20 @@ const setupStatus = {
 }
 
 const definitions = [
+  localDiscovery(
+    'check_service_upgrade',
+    'Inspect the selected installation for live runtime leases across Profiles before an authorized npm update. A blocked result requires resolving the reported Profile or installation first. This check never starts, stops, or updates software.',
+    z.strictObject({}),
+    (_args, context) =>
+      checkServiceUpgrade({ configRoot: context.configRoot, signal: context.signal })
+  ),
   localCapability(
     'get_service_status',
     'discovery',
-    'Read the local Profile without waking it. Compare the selected CLI installation, authenticated backend, and observed MCP groups. App holds do not prove the service is idle. Set checkUpdates only when the user requests an update check or upgrade.',
-    z.strictObject({ checkUpdates: z.boolean().optional() }),
+    'Read the selected local Profile service status without waking it. Returns the observed instance and, when confirmed, lifetime.apps (App sessions), lifetime.explicit (persistent running), and lifetime.stopping. An unknown lifetime does not establish whether any Apps are attached.',
+    z.strictObject({}),
     readOnly,
-    async ({ checkUpdates }, context) => {
-      const service = await getServiceStatus({
-        configRoot: context.configRoot ?? context.registryRoot,
-        signal: context.signal
-      })
-      const upgrade = await describeUpgradeStatus({
-        service,
-        checkUpdates,
-        signal: context.signal,
-        capabilityDigests: Object.fromEntries(
-          MCP_GROUP_IDS.map((group) => [
-            group,
-            mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
-          ])
-        )
-      })
-      return { ...service, upgrade }
-    }
+    (_args, context) => getServiceStatus({ configRoot: context.configRoot, signal: context.signal })
   ),
   localCapability(
     'start_service',

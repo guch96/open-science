@@ -50,6 +50,7 @@ export const createResearchMcpServer = ({
   group,
   getRegistryRoot = () => configRoot,
   beforeCall,
+  onToolsListed,
   startService,
   stopService
 }) => {
@@ -68,7 +69,10 @@ export const createResearchMcpServer = ({
   }))
   // Validate in the adapter so invalid arguments get the same structured errors as CLI.
   server.server.registerCapabilities({ tools: {} })
-  server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await onToolsListed?.()
+    return { tools }
+  })
   server.server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     const signal = AbortSignal.any([lifetime.signal, extra.signal])
     try {
@@ -192,6 +196,16 @@ export const runResearchMcpServer = async ({
     group,
     getRegistryRoot,
     beforeCall: group ? ensureReady : undefined,
+    onToolsListed: group
+      ? async () => {
+          try {
+            await ensureReady()
+            await registration?.recordToolsListed()
+          } catch (error) {
+            logMcpDiagnostic(`MCP ${group} tools/list observation failed`, error)
+          }
+        }
+      : undefined,
     startService,
     stopService,
     probe: connectToOpenScience,
