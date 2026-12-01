@@ -537,6 +537,19 @@ describe('task CLI', () => {
     expect(() => parseCliArgs(['start', '--port', '-1'])).toThrow('Invalid port: -1')
   })
 
+  it('parses guarded restart and idle-only stop options', () => {
+    expect(
+      parseCliArgs(['restart', '--force', '--generation', 'generation-1', '--profile', '/tmp/p'])
+    ).toMatchObject({
+      command: 'restart',
+      options: { force: true, generation: 'generation-1', configRoot: '/tmp/p' }
+    })
+    expect(parseCliArgs(['stop', '--require-idle', '--profile', '/tmp/p']).options).toMatchObject({
+      requireIdle: true,
+      configRoot: '/tmp/p'
+    })
+  })
+
   it.each([
     { argv: ['start', 'unexpected'], message: 'start accepts no arguments.' },
     { argv: ['stop', 'unexpected'], message: 'stop accepts no arguments.' },
