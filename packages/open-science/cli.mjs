@@ -1343,7 +1343,11 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
       status: 409
     })
   }
-  const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
+  const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
+  const status = options.requireIdle
+    ? await requestLifetime(state.configRoot, 'status', deps.fetch)
+    : undefined
+  const service = await requestLifetime(
     state.configRoot,
     options.requireIdle
       ? options.force
@@ -1352,7 +1356,15 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
       : options.force
         ? 'force-stop'
         : 'stop',
-    deps.fetch
+    deps.fetch,
+    undefined,
+    status
+      ? {
+          pid: status.pid,
+          generation: status.lifetime?.generation,
+          ownerGeneration: status.identity?.generation
+        }
+      : undefined
   )
   if (service) {
     if (!service.lifetime.stopping) {
