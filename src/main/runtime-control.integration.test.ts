@@ -215,7 +215,11 @@ describe('runtime ownership discovery', () => {
         'x-open-science-runtime-generation': record.generation
       }
     })
-    expect(await response.json()).toEqual({ generation: record.generation, pid: record.pid })
+    expect(await response.json()).toEqual({
+      generation: record.generation,
+      pid: record.pid,
+      appVersion: desktop.version
+    })
     await control.close()
     await expect(readFile(join(root, RUNTIME_OWNER_FILE))).rejects.toMatchObject({ code: 'ENOENT' })
   })
