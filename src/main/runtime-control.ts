@@ -119,6 +119,7 @@ export async function startRuntimeControl(
         void service.lifetime
           .stopForRestart?.({
             force: url.pathname === '/service/stop-for-restart',
+            reason: url.pathname === '/service/stop-if-idle' ? 'update' : 'restart',
             generation: serviceGeneration,
             inspect: inspectRestart,
             holdAdmission: holdRestartAdmission

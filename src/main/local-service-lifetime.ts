@@ -84,6 +84,7 @@ export type LocalServiceLifetime = {
   restartAdmission?(inspect: () => ServiceRestartAdmission): ServiceRestartAdmission
   stopForRestart?(options: {
     force: boolean
+    reason?: 'restart' | 'update'
     generation: string
     inspect: () => ServiceRestartAdmission
     holdAdmission: () => () => void
@@ -430,7 +431,7 @@ export async function createLocalServiceLifetime(options: {
         return snapshot()
       }),
     restartAdmission,
-    stopForRestart: ({ force, generation, inspect, holdAdmission }) => {
+    stopForRestart: ({ force, reason = 'restart', generation, inspect, holdAdmission }) => {
       const deadline = serviceStopDeadline()
       return serialize(async () => {
         if (generation !== record.generation || snapshot().stopping)
@@ -443,7 +444,7 @@ export async function createLocalServiceLifetime(options: {
           if (admission === 'installation_busy') return { code: 'service_installation_busy' }
           if (!force && admission === 'active') return { code: 'service_busy' }
           if (!force && admission === 'unknown') return { code: 'service_activity_unknown' }
-          await commit('user-stop', true, deadline)
+          await commit(reason, true, deadline)
           return { lifetime: snapshot() }
         } finally {
           if (!snapshot().stopping) release()
