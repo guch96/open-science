@@ -692,6 +692,14 @@ class HeadlessTaskApi {
   private readonly releaseContinuationTracker?: () => void
   private readonly submissionRoot?: string
 
+  hasActiveWork(): boolean {
+    return (
+      this.runner.hasActiveWork() ||
+      this.submissions?.hasPendingPreparation() === true ||
+      this.directNotebookExecutions.hasPendingExecution()
+    )
+  }
+
   constructor(
     private readonly ports: TaskApiPorts,
     dependencies: Partial<TaskApiDependencies> = {}
