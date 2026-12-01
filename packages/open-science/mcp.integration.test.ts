@@ -154,6 +154,80 @@ it('checks npm replacement against live installation leases in other Profiles wi
   })
 })
 
+it('reports authenticated restart admission for a running npm installation occupant', async () => {
+  const installations = await mkdtemp(join(tmpdir(), 'osci-upgrade-admission-'))
+  cleanup.push(() => rm(installations, { recursive: true, force: true }))
+  const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installations }
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  let serviceGeneration: string
+  const agent = await resourceAgents(
+    (request, response) => {
+      expect(request.method).toBe('GET')
+      expect(request.url).toBe('/owner')
+      response.end(
+        JSON.stringify({
+          pid: process.pid,
+          generation: ownerGeneration,
+          desktopGeneration: serviceGeneration,
+          lifetime: {
+            version: 1,
+            generation: serviceGeneration,
+            apps: 0,
+            explicit: true,
+            stopping: false
+          },
+          restartAdmission: 'idle',
+          startupOptions: {
+            configRoot: agent.profile,
+            dataRoot: agent.profile,
+            profilePath: agent.profile,
+            host: '127.0.0.1',
+            port: 0,
+            credentialStore: 'os'
+          }
+        })
+      )
+    },
+    [],
+    env
+  )
+  const lease = protectInstallationStartup(
+    resolve('out/backend/index.cjs'),
+    agent.profile,
+    installations
+  )
+  serviceGeneration = lease.identity.generation
+  cleanup.push(async () => lease.release())
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation: serviceGeneration, version: '1.4.0' }
+    })
+  )
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { restartAdmission: 'idle' }
+  })
+  expect((await core.callTool({ name: 'check_service_upgrade' })).structuredContent).toMatchObject({
+    result: {
+      status: 'blocked',
+      profiles: [
+        {
+          selected: true,
+          activity: 'idle',
+          instance: { pid: process.pid, generation: serviceGeneration }
+        }
+      ],
+      blockingReasons: expect.arrayContaining(['installation_in_use'])
+    }
+  })
+})
+
 it('reports only the grouped MCP processes whose actual tool lists the host has fetched', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-upgrade-tool-list-'))
   cleanup.push(() => rm(profile, { recursive: true, force: true }))

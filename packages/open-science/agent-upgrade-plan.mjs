@@ -45,7 +45,7 @@ export const checkServiceUpgrade = async ({ configRoot, signal } = {}) => {
       return {
         profile: root,
         selected: isSelected,
-        activity: verified ? (owner.activity ?? 'unknown') : 'unknown',
+        activity: verified ? (owner.restartAdmission ?? 'unknown') : 'unknown',
         instance: verified ? { pid: owner.pid, generation: owner.lifetime.generation } : null
       }
     })
