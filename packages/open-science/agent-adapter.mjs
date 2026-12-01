@@ -20,8 +20,12 @@ import {
   providerTerminalAction,
   setupAction
 } from './agent-setup-action.mjs'
-import { capabilityBelongsToMcpGroup, mcpGroupForCapability } from './agent-mcp-groups.mjs'
-import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
+import {
+  MCP_GROUP_IDS,
+  capabilityBelongsToMcpGroup,
+  mcpGroupForCapability
+} from './agent-mcp-groups.mjs'
+import { mcpCapabilityDigest, readMcpGroupStatus } from './agent-mcp-readiness.mjs'
 import { checkServiceUpgrade } from './agent-upgrade-plan.mjs'
 import { connectToOpenScience } from './index.mjs'
 import {
@@ -29,6 +33,7 @@ import {
   startService as startLocalService,
   stopService as stopLocalService
 } from './service-control.mjs'
+import { describeUpgradeStatus } from './upgrade-diagnostics.mjs'
 
 export const agentGuideUri = 'openscience://agent/guide'
 export const agentGuide = `# Open-Science for external agents
@@ -506,6 +511,12 @@ export const agentErrorDetails = (
   { capability, configRoot, readOnly, connected, args = {} } = {}
 ) => {
   if (error instanceof AgentError)
+    return { ...error.details, ...requestReferences(error.details, args) }
+  if (
+    error?.details &&
+    (error.code === 'service_version_mismatch' ||
+      error.code === 'session_browser_capability_missing')
+  )
     return { ...error.details, ...requestReferences(error.details, args) }
   const status = error?.status
   const known = Object.hasOwn(policies, error?.code)
@@ -1685,10 +1696,27 @@ const definitions = [
   localCapability(
     'get_service_status',
     'discovery',
-    'Read the selected local Profile service status without waking it. Returns the observed instance and, when confirmed, lifetime.apps (App sessions), lifetime.explicit (persistent running), and lifetime.stopping. An unknown lifetime does not establish whether any Apps are attached.',
-    z.strictObject({}),
+    'Read the local Profile without waking it. Compare the selected CLI installation, authenticated backend, and observed MCP groups. App holds do not prove the service is idle. Set checkUpdates only when the user requests an update check or upgrade.',
+    z.strictObject({ checkUpdates: z.boolean().optional() }),
     readOnly,
-    (_args, context) => getServiceStatus({ configRoot: context.configRoot, signal: context.signal })
+    async ({ checkUpdates }, context) => {
+      const service = await getServiceStatus({
+        configRoot: context.configRoot ?? context.registryRoot,
+        signal: context.signal
+      })
+      const upgrade = await describeUpgradeStatus({
+        service,
+        checkUpdates,
+        signal: context.signal,
+        capabilityDigests: Object.fromEntries(
+          MCP_GROUP_IDS.map((group) => [
+            group,
+            mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
+          ])
+        )
+      })
+      return { ...service, upgrade }
+    }
   ),
   localCapability(
     'start_service',
