@@ -30,6 +30,7 @@ import { checkServiceUpgrade } from './agent-upgrade-plan.mjs'
 import { connectToOpenScience } from './index.mjs'
 import {
   getServiceStatus,
+  requireStandaloneStartupHandoff,
   startService as startLocalService,
   stopService as stopLocalService
 } from './service-control.mjs'
@@ -46,11 +47,13 @@ If Open-Science is not installed, ask whether the user wants Desktop or CLI. Des
 
 Use \`get_service_status\` to inspect the selected Profile without starting the backend. It returns \`running\`, \`stopped\`, or \`unconfirmed\`. Verified \`lifetime\` shows Open-Science App sessions (\`apps\`), persistent running (\`explicit\`), and whether shutdown is in progress (\`stopping\`); \`unknown\` means those facts are unconfirmed. Check active work separately. Call \`start_service\` only after the user explicitly requests startup; a status check never wakes the service.
 
-For an authorized npm upgrade, use get_service_status and check_service_upgrade for the installation configured in this host. Resolve each listed Profile before changing the installation. An upgrade request covers an orderly restart of the selected Profile when idle. Obtain separate authorization for other Profiles or for interruption of active work. Use stop_service with mode normal and requireIdle true for an orderly stop that leaves the service down during npm replacement. Recheck check_service_upgrade immediately before updating. Apply the update using the same npm prefix and install scope, then start the original Profile from the replacement CLI. If the installation or Profile is uncertain, ask for the missing context. Use the Desktop updater for a Desktop-owned installation or an update in progress.
+For an authorized npm upgrade, use get_service_status and check_service_upgrade for the installation configured in this host. Resolve each listed Profile before changing the installation. An upgrade request covers an orderly restart of the selected Profile when idle. Obtain separate authorization for other Profiles or for interruption of active work. Use stop_service with mode normal and requireIdle true. Confirm the old instance exited and recheck check_service_upgrade immediately before replacing files. Apply the update using the same npm prefix and install scope. Use the Desktop updater for a Desktop-owned installation or an update in progress.
 
-If the user already updated npm, compare the live backend with the actual disk installation. Use restart_service with the current instance and the user's authorization when a compatible newer replacement is present. When an old MCP lacks diagnostics or restart_service, use the replacement CLI's status --json and restart for that same Profile. Update a host configuration pinned to an older npx package or CLI path before reconnecting. If the backend is newer, update the client to match. If a service started through the host reports stopped as soon as the host turn or MCP connection ends, ask the user to run the selected installation’s CLI with start --no-open --profile <path> in their own terminal. Recheck that Profile and its backend version before opening a Session or resuming work. Query the original request, Run or operation ID after an interruption.
+After npm succeeds, reload Core, Research and Literature through the host's supported control. If it cannot reload them, ask the user to restart the host. Update paths pinned to the old version and keep the same Profile. Verify the replacement Core is loaded, then run start_service for the stopped Profile if the host can keep its backend running across task turns. For WorkBuddy, or if the backend stops at the end of an Agent turn, ask the user to run start --no-open --profile <path> from the selected installation in their own terminal. Do not launch or restart a persistent backend from an Agent's task shell.
 
-After the backend is verified, reload all three Open-Science MCP servers through the host's supported control. If that control is unavailable, ask the user to reload the servers or restart the host. Check initialize and tools/list on this host's Core, Research and Literature connections, including the expected versions and capabilities. A local heartbeat and toolsListed are supporting observations of a process, not proof that this host selected it. Report which connections remain pending and treat the upgrade as complete only after the host checks pass.
+If the user already updated npm and the old backend is still running, reload the host's MCP servers and use the replacement Core restart_service with the observed instance and the user's authorization, provided the host keeps its backend running across turns. For WorkBuddy or when Core is unavailable, have the user run status --json and restart for that Profile from the replacement CLI in their own terminal. If the backend is newer, update the client to match. When host_service_start_requires_handoff is returned, follow the Core or user terminal handoff. If startup or shutdown is unconfirmed, query the same Profile before taking another action.
+
+Check initialize and tools/list on the actual host's Core, Research and Literature connections. Recheck the authenticated backend version and instance, and use actual read-only calls in each group before reporting that the upgrade is complete. A handshake, heartbeat or toolsListed alone cannot prove the backend is usable. If work was interrupted, query the original request, Run, or operation ID before continuing.
 
 Use the capability catalog and detail schemas to find the operations the installed adapter exposes. Check service support and call doctor for the same profile. Base Agent readiness does not prove that a Notebook can run, has run, or produced files.
 
@@ -127,6 +130,11 @@ const policies = {
     'deployment',
     'Could not confirm standalone startup. Check the service status and startup log.',
     { action: 'service_status', executable: 'open-science', argv: ['status', '--json'] }
+  ],
+  host_service_start_requires_handoff: [
+    'deployment',
+    'This command runs in a WorkBuddy or CodeBuddy task sandbox. Use the host’s reloaded Core MCP to start or restart the same Profile, or have the user run the command in their own terminal.',
+    { action: 'reload_mcp_groups', owner: 'host' }
   ],
   restart_admission_unavailable: [
     'service',
@@ -556,6 +564,7 @@ export const agentErrorDetails = (
     [
       'daemon_unavailable',
       'startup_unconfirmed',
+      'host_service_start_requires_handoff',
       'access_denied',
       'unsupported_capability',
       'legacy_force_stop_unsupported',
@@ -1777,6 +1786,7 @@ const definitions = [
     }),
     { ...setupWrite, destructiveHint: true },
     async (args, context) => {
+      requireStandaloneStartupHandoff()
       const stopped = await stopLocalService({
         configRoot: context.configRoot,
         mode: args.mode,

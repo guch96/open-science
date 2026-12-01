@@ -285,12 +285,12 @@ does not migrate credentials, guarantee that a Notebook environment exists, or g
 recorded analysis can run on a different platform. See the [release compatibility policy](docs/compatibility.md)
 for the supported upgrade direction and data boundaries.
 
-After updating an npm installation, check the selected Profile with `open-science status --json`
-or Core MCP's `get_service_status`. If it still has an older backend, use
-`open-science restart --no-open --profile <path>` or `restart_service` once the selected service
-is idle. Then reload Core, Research, and Literature in the MCP host and check their versions and
-tools. See [Upgrading installations](packages/open-science/CLI.md#upgrading-installations) for
-the preflight to use before updating, including installations shared by several Profiles.
+After npm updates Open-Science, reload Core, Research, and Literature in your MCP host. Check the
+same Profile with Core `get_service_status`. Use `start_service` if the backend is stopped, or
+`restart_service` if an older backend is still running and idle. If you need the CLI, run it in
+your own terminal. Verify the new backend version and a read-only call in each group.
+See [Upgrading installations](packages/open-science/CLI.md#upgrading-installations) for the
+preflight before updating, including installations shared by several Profiles.
 
 <a id="core-capabilities"></a>
 

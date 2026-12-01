@@ -516,18 +516,15 @@ on the same Profile to compare the on-disk installation, running backend, and th
 Core, Research, and Literature processes. Add `--check-updates` only when checking npm's
 latest release. Local diagnostics still work when the registry is unavailable.
 
-If you already installed the update, use the replacement CLI to run
-`open-science restart --no-open --profile <path>`, or use Core `restart_service` with the
-observed instance. An orderly restart checks task activity and waits for the old backend to exit.
-If it reports active work, unknown activity, or a pending shutdown, wait or follow the returned
-recovery instruction. Force requires the user's explicit choice for the observed generation.
-If the older service returns `restart_admission_unavailable`, stop a Desktop-owned service
-from Desktop. For a standalone service, a normal stop can interrupt tasks and needs separate
-authorization. Recheck the same Profile and confirm the old instance exited before starting it again.
-If the backend is newer, bring the CLI and MCP forward to match.
-If the new backend stops when the host turn or MCP connection ends, run the selected installation's
-`open-science start --no-open --profile <path>` in your own terminal. Recheck the running instance
-and version before resuming work or opening the Session.
+If you already installed the update and the old backend is still running, reload the host's
+Core MCP and use `restart_service` with the observed instance. Without Core MCP, run the
+replacement CLI's `open-science restart --no-open --profile <path>` in your own terminal.
+If it reports active or unknown work or a pending shutdown, follow the return instructions.
+Force requires the user's explicit choice for the observed generation. If the older service
+returns `restart_admission_unavailable`, stop a Desktop-owned service from Desktop. For a
+standalone service, a normal stop can interrupt tasks and needs separate authorization. Confirm
+the old instance exited before starting the same Profile. If the backend is newer, update the
+CLI and MCP to match.
 
 For an authorized npm update, first run the read-only check for the actual installation:
 
@@ -549,15 +546,20 @@ same npm install scope and prefix that own this CLI. For example, for a confirme
 
 ```bash
 npm install --global @aipoch/open-science@latest
-open-science start --no-open --profile <path>
 ```
 
-After startup, check the running version and instance again. Use the host's MCP reload control,
-or restart the host if it cannot reload MCP. Update any pinned npx version or old executable
-path, then reconnect all three servers. Verify each server's initialize version and `tools/list`
-in the host, including any capability required by the current task. The backend restart
-and the host's MCP reconnect complete independently. If a request was interrupted, query its
-original request, Run, or operation ID before continuing.
+Reload Core, Research, and Literature through the host's MCP controls or restart the host.
+Update MCP configuration pinned to an earlier version or obsolete executable path. Once the new
+Core is loaded, call `start_service` for the original Profile if the host keeps the backend running
+across task turns. For WorkBuddy, or if the backend exits at the end of a turn, run
+`open-science start --no-open --profile <path>` with the replacement CLI in your own terminal.
+WorkBuddy and CodeBuddy task shells return `host_service_start_requires_handoff`
+for `start` and `restart` because a persistent backend would inherit the task sandbox.
+
+Verify the authenticated backend version and instance, each server's initialize version and
+`tools/list`, and an actual read-only call in each group. A successful MCP handshake alone cannot
+confirm an upgrade. If work was interrupted, query its original request, Run, or operation ID
+before continuing.
 
 To uninstall, stop the services using that installation and run
 `npm uninstall --global @aipoch/open-science`. Research data and credentials are retained.

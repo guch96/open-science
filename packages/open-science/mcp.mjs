@@ -223,7 +223,11 @@ export const runResearchMcpServer = async ({
           })
       } catch (error) {
         signal.throwIfAborted()
-        if (error?.code === 'service_version_mismatch') throw error
+        if (
+          error?.code === 'service_version_mismatch' ||
+          error?.code === 'host_service_start_requires_handoff'
+        )
+          throw error
         // A later call may retry startup. No business operation has been submitted yet.
         throw new OpenScienceApiError('Could not confirm startup.', { code: 'startup_unconfirmed' })
       } finally {

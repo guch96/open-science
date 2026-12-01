@@ -3074,6 +3074,27 @@ describe('local service CLI status', () => {
     ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
   })
 
+  it.each([
+    ['start', startCommand],
+    ['restart', restartCommand]
+  ] as const)(
+    'asks for a host handoff before %s can touch a service from a WorkBuddy shell',
+    async (_command, run) => {
+      vi.stubEnv('CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID', 'sandboxed-terminal-fixture')
+      const findServiceState = vi.fn(async () => {
+        throw new Error('Service discovery must not run from the sandboxed terminal.')
+      })
+      try {
+        await expect(run({ configRoot: '/fixture' }, { findServiceState })).rejects.toMatchObject({
+          code: 'host_service_start_requires_handoff'
+        })
+        expect(findServiceState).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
   it('rejects force restart when the authenticated service generation changed', async () => {
     const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
     await expect(

@@ -23,6 +23,7 @@ import { isMcpGroup, MCP_GROUP_IDS } from './agent-mcp-groups.mjs'
 import { mcpCapabilityDigest } from './agent-mcp-readiness.mjs'
 import { codexLoginCommand } from './codex-login.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
+import { requireStandaloneStartupHandoff } from './service-control.mjs'
 import { locateBackend } from './locate-backend.mjs'
 import {
   checkMcpDependency,
@@ -1109,6 +1110,7 @@ export const formatStartupFailure = (outcome, logTail) => {
 }
 
 export const startCommand = async (options, deps = DEFAULT_DEPS) => {
+  requireStandaloneStartupHandoff()
   const existing = await findCurrentState(options, deps)
   const bootstrap = await readServiceBootstrap(existing, deps)
   if (bootstrap) {
@@ -1484,6 +1486,7 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
 }
 
 export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
+  requireStandaloneStartupHandoff()
   const state = await findCurrentState(options, deps)
   if (!state) throw new Error('Open-Science is not running.')
   const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime

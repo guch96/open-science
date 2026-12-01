@@ -154,6 +154,41 @@ it('checks npm replacement against live installation leases in other Profiles wi
   })
 })
 
+it('keeps a stopped Profile down and exposes the handoff from a task sandbox', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-task-sandbox-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const env = { CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'sandboxed-terminal-fixture' }
+  const core = await connectMcp(profile, env, cli, 'core')
+  const result = await core.callTool({ name: 'start_service', arguments: {} })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      code: 'host_service_start_requires_handoff',
+      requiresUser: true,
+      retryable: false,
+      next: [{ action: 'reload_mcp_groups', owner: 'host' }]
+    }
+  })
+  expect(await cliError(['start', '--profile', profile, '--json'], undefined, env)).toMatchObject({
+    error: { code: 'host_service_start_requires_handoff' }
+  })
+  const restartArgs = { mode: 'normal', source: 'user_relay', instance: { pid: 123, port: 321 } }
+  expect(
+    (await core.callTool({ name: 'restart_service', arguments: restartArgs })).structuredContent
+  ).toMatchObject({ error: { code: 'host_service_start_requires_handoff' } })
+  expect(
+    await cliError(
+      ['tools', 'call', 'restart_service', '--profile', profile, '--json'],
+      JSON.stringify(restartArgs),
+      env
+    )
+  ).toMatchObject({ error: { code: 'host_service_start_requires_handoff' } })
+
+  expect(
+    (await core.callTool({ name: 'get_service_status', arguments: {} })).structuredContent
+  ).toMatchObject({ result: { status: 'stopped', instance: null } })
+})
+
 it('reports authenticated restart admission for a running npm installation occupant', async () => {
   const installations = await mkdtemp(join(tmpdir(), 'osci-upgrade-admission-'))
   cleanup.push(() => rm(installations, { recursive: true, force: true }))

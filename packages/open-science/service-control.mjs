@@ -4,6 +4,18 @@ import { findServiceState, readWebToken } from './config-root.mjs'
 import { requestServiceLifetime, verifyServiceConfigRoot } from './runtime-control.mjs'
 import { authenticatedBackendVersion } from './upgrade-diagnostics.mjs'
 
+export const requireStandaloneStartupHandoff = () => {
+  // A WorkBuddy/CodeBuddy tool subprocess can outlive its task but keep the task's sandbox hooks.
+  // Preserve those protections and hand off before launching a persistent backend or stopping one.
+  if (process.env.CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID)
+    throw Object.assign(
+      new Error(
+        'This WorkBuddy or CodeBuddy command runs in a task sandbox. Use the host’s reloaded Core MCP to start or restart the same Profile, or run the command in your own terminal.'
+      ),
+      { code: 'host_service_start_requires_handoff' }
+    )
+}
+
 const isAlive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false
   try {
