@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readMcpGroupStatus } from './agent-mcp-readiness.mjs'
-import { verifyServiceConfigRoot } from './runtime-control.mjs'
 
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 const packageRoot = dirname(cliPath)
@@ -154,24 +153,7 @@ export const describeUpgradeStatus = async ({
   if (recovery) next.push(recovery)
   if (installation.kind === 'npx-cache')
     next.push({ action: 'check_mcp_launcher_version', profile, cliPath: installation.cliPath })
-  const mcp = Object.fromEntries(
-    Object.entries(readiness.groups).map(([group, observed]) => [
-      group,
-      {
-        ...observed,
-        ...(observed.next
-          ? {
-              next: observed.next.map((hint) => ({
-                ...hint,
-                command: installation.nodePath,
-                args: [installation.cliPath, ...hint.args]
-              }))
-            }
-          : {})
-      }
-    ])
-  )
-  return { profile, installation, backend, mcp, compatibility, registry, next }
+  return { profile, installation, backend, mcp: readiness.groups, compatibility, registry, next }
 }
 
 export const assertServiceVersion = ({ profile, backendVersion, installation, loadedVersion }) => {
@@ -200,16 +182,5 @@ export const assertServiceVersion = ({ profile, backendVersion, installation, lo
       installationVersion: installation.version,
       ...(loadedVersion ? { loadedVersion } : {})
     }
-  })
-}
-
-export const validateConnectedService = async (bootstrap, profile, loadedVersion) => {
-  if (!bootstrap?.configRoot) return
-  await verifyServiceConfigRoot(profile, bootstrap.configRoot)
-  assertServiceVersion({
-    profile,
-    backendVersion: authenticatedBackendVersion(bootstrap),
-    installation: await observeCliInstallation(),
-    loadedVersion
   })
 }

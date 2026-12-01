@@ -49,8 +49,7 @@ import {
   authenticatedBackendVersion,
   describeUpgradeStatus,
   observeCliInstallation,
-  readCliInstallation,
-  validateConnectedService
+  readCliInstallation
 } from './upgrade-diagnostics.mjs'
 
 const DEFAULT_PORT = 44100
@@ -1043,7 +1042,13 @@ const DEFAULT_DEPS = {
   isAlive: isProcessAlive,
   fetch: (input, init) => fetch(input, init),
   connect: (options) =>
-    connectToOpenScience({ ...options, validateService: validateConnectedService }),
+    connectToOpenScience({
+      ...options,
+      validateService: async (bootstrap, configRoot) => {
+        if (bootstrap?.configRoot) await verifyServiceConfigRoot(configRoot, bootstrap.configRoot)
+        await checkStartVersion(bootstrap, { configRoot }, options)
+      }
+    }),
   sleep,
   now: () => Date.now(),
   log: (...args) => console.log(...args),
@@ -1137,10 +1142,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     throw new Error(
       '--no-sandbox does not apply to the Node backend. Notebook and process sandbox protections remain enabled.'
     )
-  const reusedRoot = await requestExistingRuntimeWeb(
-    { ...options, expectedVersion: (await observeCliInstallation()).version },
-    deps.fetch
-  )
+  const reusedRoot = await requestExistingRuntimeWeb(options, deps.fetch)
   if (reusedRoot) {
     const state = await findCurrentState({ ...options, configRoot: reusedRoot }, deps)
     const bootstrap = await readServiceBootstrap(state, deps)

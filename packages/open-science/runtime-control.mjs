@@ -193,7 +193,6 @@ export async function requestExistingRuntimeWeb(options, fetch = globalThis.fetc
       if (!ownerResponse.ok) continue
       const owner = await ownerResponse.json()
       if (owner.generation !== record.generation || owner.pid !== record.pid) continue
-      if (options.expectedVersion && owner.desktop?.version !== options.expectedVersion) continue
       await verifyOwnerRoot(owner, record, configRoot)
       if (options.credentialStore === undefined) {
         const response = await fetch(
