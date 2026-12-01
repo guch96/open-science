@@ -167,7 +167,7 @@ export type ApplicationRuntimeInterfaces = {
   startBrowserPackageImportDiscovery: (port?: number) => Promise<void>
   applicationCommands: Pick<
     ApplicationCommandComposition,
-    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping'
+    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping' | 'holdUpdateAdmission'
   >
   applicationEvents: ApplicationEventSource
   permissionApprovalPresence: PermissionApprovalPresence
@@ -1051,6 +1051,7 @@ export const createApplicationModules = async (
       sessionPackageSurfaces.browserPackageImport.startDiscovery(port),
     applicationCommands: {
       beginStopping: applicationCommandComposition.beginStopping,
+      holdUpdateAdmission: applicationCommandComposition.holdUpdateAdmission,
       localWeb: applicationCommandComposition.localWeb,
       remoteWeb: applicationCommandComposition.remoteWeb,
       task: applicationCommandComposition.task,

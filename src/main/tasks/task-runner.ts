@@ -937,6 +937,10 @@ class TaskRunner {
     return () => this.progressListeners.delete(listener)
   }
 
+  hasActiveWork(): boolean {
+    return this.activeRunBySession.size > 0
+  }
+
   resolveActiveRun(sessionId: string, promptMessageId?: string): TaskRunIdentity | undefined {
     const runId = this.activeRunBySession.get(sessionId)
     const run = runId ? this.runs.get(runId) : undefined

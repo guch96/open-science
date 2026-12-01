@@ -190,6 +190,7 @@ type WebServerOptions = {
     httpIdleTtlMs?: number
   }>
   externalAccess?: ExternalWebAccess
+  admitMutation?: () => (() => void) | undefined
   tasks?: Pick<
     HeadlessTaskApi,
     | 'listProjects'
@@ -2483,7 +2484,15 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     request: IncomingMessage,
     response: ServerResponse
   ): Promise<void> => {
+    let releaseAdmission: (() => void) | undefined
     try {
+      if (options.admitMutation && !['GET', 'HEAD', 'OPTIONS'].includes(request.method ?? '')) {
+        releaseAdmission = options.admitMutation()
+        if (!releaseAdmission) {
+          json(response, 503, { error: 'The local service is stopping.' })
+          return
+        }
+      }
       const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
       const auth =
         request.socket.localAddress === options.host
@@ -2997,6 +3006,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         error: INTERNAL_SERVER_ERROR_MESSAGE
       })
     } finally {
+      releaseAdmission?.()
       requestBodyBudgetRegistry.release(request)
     }
   }

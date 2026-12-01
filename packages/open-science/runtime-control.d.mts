@@ -32,13 +32,27 @@ export function waitForServiceStopped(
 
 export function requestServiceLifetime(
   configRoot: string,
-  operation?: 'status' | 'start' | 'stop' | 'force-stop',
-  fetch?: typeof globalThis.fetch
+  operation?: 'status' | 'start' | 'stop' | 'force-stop' | 'stop-if-idle' | 'stop-for-restart',
+  fetch?: typeof globalThis.fetch,
+  signal?: AbortSignal,
+  expected?: { pid: number; generation: string; ownerGeneration: string }
 ): Promise<
   | {
       generation: string
       pid: number
       identity: ServiceProcessIdentity
+      entryPath?: string
+      launch?: 'cli' | 'desktop'
+      restartAdmission?: 'idle' | 'active' | 'unknown' | 'desktop_owned' | 'installation_busy'
+      startupOptions?: {
+        configRoot: string
+        dataRoot: string
+        profilePath: string
+        port: number
+        host: '127.0.0.1'
+        credentialStore: 'os' | 'file'
+        passwordStore?: string
+      }
       lifetime: {
         version: 1
         generation: string

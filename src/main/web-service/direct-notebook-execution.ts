@@ -49,6 +49,10 @@ const status = (entry: Submission): DirectNotebookExecutionStatus => ({
 export class DirectNotebookExecutions {
   private readonly entries = new Map<string, Submission>()
 
+  hasPendingExecution(): boolean {
+    return [...this.entries.values()].some((entry) => !entry.failure)
+  }
+
   submit(
     scope: Scope,
     fingerprint: string,
