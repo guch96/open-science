@@ -49,7 +49,8 @@ import {
   authenticatedBackendVersion,
   describeUpgradeStatus,
   observeCliInstallation,
-  readCliInstallation
+  readCliInstallation,
+  validateConnectedService
 } from './upgrade-diagnostics.mjs'
 
 const DEFAULT_PORT = 44100
@@ -1042,13 +1043,7 @@ const DEFAULT_DEPS = {
   isAlive: isProcessAlive,
   fetch: (input, init) => fetch(input, init),
   connect: (options) =>
-    connectToOpenScience({
-      ...options,
-      validateService: async (bootstrap, configRoot) => {
-        if (bootstrap?.configRoot) await verifyServiceConfigRoot(configRoot, bootstrap.configRoot)
-        await checkStartVersion(bootstrap, { configRoot }, options)
-      }
-    }),
+    connectToOpenScience({ ...options, validateService: validateConnectedService }),
   sleep,
   now: () => Date.now(),
   log: (...args) => console.log(...args),

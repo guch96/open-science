@@ -21,6 +21,7 @@ import {
 } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
 import { resolveConfigRoot } from './config-root.mjs'
+import { validateConnectedService } from './upgrade-diagnostics.mjs'
 
 const logMcpDiagnostic = (message, error) => {
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
@@ -206,8 +207,9 @@ export const runResearchMcpServer = async ({
           throw new OpenScienceApiError('Could not confirm startup.', {
             code: 'startup_unconfirmed'
           })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
+        if (error?.code === 'service_version_mismatch') throw error
         // A later call may retry startup. No business operation has been submitted yet.
         throw new OpenScienceApiError('Could not confirm startup.', { code: 'startup_unconfirmed' })
       } finally {
@@ -215,7 +217,12 @@ export const runResearchMcpServer = async ({
       }
       signal.throwIfAborted()
       await ensureRegistration(runningRoot)
-      return connectToOpenScience({ configRoot: runningRoot, signal })
+      return connectToOpenScience({
+        configRoot: runningRoot,
+        signal,
+        validateService: (bootstrap, profile) =>
+          validateConnectedService(bootstrap, profile, version)
+      })
     }
   })
   server.server.oninitialized = () => {
