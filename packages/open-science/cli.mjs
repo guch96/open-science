@@ -1473,12 +1473,19 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
 export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
   if (!state) throw new Error('Open-Science is not running.')
+  const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
+  const observed = await requestLifetime(state.configRoot, 'status', deps.fetch)
+  if (!observed?.lifetime || !observed.identity)
+    throw Object.assign(
+      new Error('The selected service cannot prove its current restart generation.'),
+      { code: 'restart_admission_unavailable' }
+    )
   const instance = {
-    pid: state.pid,
+    pid: observed.pid,
     port: state.port,
-    ...(state.generation ? { generation: state.generation } : {})
+    generation: observed.lifetime.generation
   }
-  if (options.force && options.generation && instance.generation !== options.generation)
+  if (options.force && instance.generation !== options.generation)
     throw Object.assign(new Error('The observed service generation is no longer current.'), {
       code: 'state_conflict',
       status: 409

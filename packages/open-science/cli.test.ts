@@ -20,6 +20,7 @@ import {
   parseCliArgs,
   reportCliError,
   repairMcpCommand,
+  restartCommand,
   runCli,
   runTaskCommand as dispatchTaskCommand,
   startCommand,
@@ -3068,6 +3069,26 @@ describe('local service CLI status', () => {
           isAlive: () => true,
           requestServiceLifetime: async () => service,
           log: vi.fn()
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
+
+  it('rejects force restart when the authenticated service generation changed', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { force: true, generation: 'stale-generation', open: false, json: true },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => ({
+            pid: state.pid,
+            lifetime: { generation: 'current-generation' },
+            identity: { generation: 'owner-generation' }
+          })
         }
       )
     ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
