@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, openSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { text as readStreamText } from 'node:stream/consumers'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
@@ -44,6 +44,13 @@ import {
   verifyServiceConfigRoot,
   waitForServiceStopped
 } from './runtime-control.mjs'
+import {
+  assertServiceVersion,
+  authenticatedBackendVersion,
+  describeUpgradeStatus,
+  observeCliInstallation,
+  readCliInstallation
+} from './upgrade-diagnostics.mjs'
 
 const DEFAULT_PORT = 44100
 const START_TIMEOUT_MS = 120_000
@@ -61,7 +68,7 @@ Commands:
   start       Start or connect to the local service and keep it running after the App exits
   stop        Revoke persistent running; stop if no App is connected (tasks may be interrupted)
   stop --force  Stop the local service even with an App connected; running tasks may be interrupted
-  status      Show local service status, App sessions, and persistent running
+  status      Show local service, CLI installation and MCP versions [--check-updates]
   url         Print the authenticated web URL
   mcp         Start or reuse the local service and serve research tools over MCP stdio (--group core|research|literature --profile <path>)
   repair mcp  Repair the MCP installation through its official distribution channel
@@ -437,6 +444,7 @@ export const parseCliArgs = (argv) => {
     else if (arg === '--no-sandbox') options.noSandbox = true
     else if (arg === '--json') options.json = true
     else if (arg === '--check-service' && command === 'tools') options.checkService = true
+    else if (arg === '--check-updates' && command === 'status') options.checkUpdates = true
     else if (arg === '--force') options.force = true
     else if (arg === '--confirm') options.confirm = true
     else if (arg === '--jsonl') options.jsonl = true
@@ -926,19 +934,37 @@ const authenticatedUrl = async (state, deps = DEFAULT_DEPS) => {
   return `http://127.0.0.1:${state.port}/?token=${encodeURIComponent(token)}`
 }
 
-const healthCheck = async (state, deps = DEFAULT_DEPS) => {
+const readServiceBootstrap = async (state, deps = DEFAULT_DEPS) => {
   if (!state || !deps.isAlive(state.pid)) return false
   try {
     const token = await deps.readWebToken(state.configRoot)
     const response = await deps.fetch(`http://127.0.0.1:${state.port}/api/bootstrap`, {
       headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(1_500)
+      signal: AbortSignal.timeout(1_500),
+      redirect: 'error'
     })
-    return response.ok
+    if (!response.ok) return false
+    const bootstrap = (await response.json?.()) ?? {}
+    if (bootstrap.configRoot)
+      await (deps.verifyServiceConfigRoot ?? verifyServiceConfigRoot)(
+        state.configRoot,
+        bootstrap.configRoot
+      )
+    return bootstrap
   } catch {
     return false
   }
 }
+
+const healthCheck = async (state, deps) => Boolean(await readServiceBootstrap(state, deps))
+
+const checkStartVersion = async (bootstrap, state, options) =>
+  assertServiceVersion({
+    profile: state.configRoot,
+    backendVersion: bootstrap?.configRoot ? authenticatedBackendVersion(bootstrap) : null,
+    installation: await observeCliInstallation(),
+    loadedVersion: options.mcpVersion
+  })
 
 const sleep = (milliseconds) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds))
@@ -1015,7 +1041,14 @@ const DEFAULT_DEPS = {
   readWebToken: (configRoot) => readWebToken(configRoot),
   isAlive: isProcessAlive,
   fetch: (input, init) => fetch(input, init),
-  connect: (options) => connectToOpenScience(options),
+  connect: (options) =>
+    connectToOpenScience({
+      ...options,
+      validateService: async (bootstrap, configRoot) => {
+        if (bootstrap?.configRoot) await verifyServiceConfigRoot(configRoot, bootstrap.configRoot)
+        await checkStartVersion(bootstrap, { configRoot }, options)
+      }
+    }),
   sleep,
   now: () => Date.now(),
   log: (...args) => console.log(...args),
@@ -1072,7 +1105,9 @@ export const formatStartupFailure = (outcome, logTail) => {
 
 export const startCommand = async (options, deps = DEFAULT_DEPS) => {
   const existing = await findCurrentState(options, deps)
-  if (await healthCheck(existing, deps)) {
+  const bootstrap = await readServiceBootstrap(existing, deps)
+  if (bootstrap) {
+    await checkStartVersion(bootstrap, existing, options)
     if (options.credentialStore !== undefined)
       throw new Error(
         'Open-Science is already running. Stop it before selecting a credential store.'
@@ -1110,7 +1145,9 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
   const reusedRoot = await requestExistingRuntimeWeb(options, deps.fetch)
   if (reusedRoot) {
     const state = await findCurrentState({ ...options, configRoot: reusedRoot }, deps)
-    if (await healthCheck(state, deps)) {
+    const bootstrap = await readServiceBootstrap(state, deps)
+    if (bootstrap) {
+      await checkStartVersion(bootstrap, state, options)
       const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
         state.configRoot,
         'start',
@@ -1402,7 +1439,8 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
 
 export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
-  const running = await healthCheck(state, deps)
+  const bootstrap = await readServiceBootstrap(state, deps)
+  const running = Boolean(bootstrap)
   const unreachable = !running && state && deps.isAlive(state.pid)
   const service = running
     ? await (deps.requestServiceLifetime ?? requestServiceLifetime)(
@@ -1411,11 +1449,50 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
         deps.fetch
       )
     : undefined
+  const installation = await observeCliInstallation()
+  const getDigests = async () => {
+    try {
+      const { listMcpCapabilities } = await import('./agent-adapter.mjs')
+      return Object.fromEntries(
+        MCP_GROUP_IDS.map((group) => [
+          group,
+          mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
+        ])
+      )
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    }
+  }
+  const upgrade = await describeUpgradeStatus({
+    installation,
+    service: {
+      status: running ? 'running' : unreachable ? 'unconfirmed' : 'stopped',
+      profile:
+        state?.configRoot ??
+        resolveConfigRoot({ packaged: !installation.development, override: options.configRoot }),
+      authenticatedVersion: bootstrap?.configRoot ? authenticatedBackendVersion(bootstrap) : null,
+      authenticatedCapabilities:
+        bootstrap?.configRoot && Array.isArray(bootstrap.taskCapabilities)
+          ? bootstrap.taskCapabilities.filter((name) => typeof name === 'string')
+          : undefined,
+      verifiedInstance:
+        service?.pid === state?.pid &&
+        service?.identity &&
+        service.lifetime?.generation &&
+        (state?.generation === undefined || state.generation === service.lifetime.generation)
+          ? { pid: service.pid, port: state.port, generation: service.lifetime.generation }
+          : null
+    },
+    capabilityDigests: await getDigests(),
+    checkUpdates: options.checkUpdates,
+    registryFetch: deps.registryFetch
+  })
   if (options.json) {
     deps.log(
       JSON.stringify(
         running
           ? {
+              upgrade,
               running: true,
               ...state,
               pid: service?.pid ?? state.pid,
@@ -1427,8 +1504,8 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
                 : { lifetime: 'unknown' })
             }
           : unreachable
-            ? { ...state, running: null, status: 'unreachable', lifetime: 'unknown' }
-            : { running: false },
+            ? { ...state, running: null, status: 'unreachable', lifetime: 'unknown', upgrade }
+            : { running: false, upgrade },
         null,
         2
       )
@@ -1448,6 +1525,16 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
   } else {
     deps.log('Open-Science is not running.')
   }
+  if (!options.json) {
+    deps.log(
+      `Selected CLI: ${upgrade.installation.version ?? 'unknown'} (${upgrade.installation.cliPath}). Backend: ${upgrade.backend.version ?? 'unknown'}.`
+    )
+    if (upgrade.compatibility === 'backend_older') deps.log('Restart this Profile when safe.')
+    if (upgrade.compatibility === 'backend_newer')
+      deps.log('Update the host’s CLI/MCP installation.')
+    if (options.checkUpdates)
+      deps.log(`Registry latest: ${upgrade.registry.latest ?? 'unavailable'}.`)
+  }
   if (!running) {
     if (deps.setExitCode) deps.setExitCode(1)
     else process.exitCode = 1
@@ -1465,7 +1552,9 @@ export const urlCommand = async (options, deps = DEFAULT_DEPS) => {
       projectId: options.project,
       sessionId: options.session
     }
-    const url = await authenticatedSessionUrl(client, target)
+    const url = await authenticatedSessionUrl(client, target, {
+      installation: await observeCliInstallation()
+    })
     deps.log(url.href)
     return { ...target, url: url.href, requiresLogin: false, access: 'local' }
   }
@@ -2927,6 +3016,9 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
           ...(error?.completionStatus ? { completionStatus: error.completionStatus } : {}),
           ...(error?.runId ? { runId: error.runId } : {}),
           ...(error?.recoveryFile ? { recoveryFile: error.recoveryFile } : {}),
+          ...(['service_version_mismatch', 'session_browser_capability_missing'].includes(code)
+            ? error.details
+            : {}),
           ...(error?.code === 'startup_unconfirmed'
             ? {
                 configRoot: error.configRoot,
@@ -2963,24 +3055,7 @@ ${commands.join('\n')}
 Run "open-science --help" for the complete option reference.`
 }
 
-const readCliMetadata = async () => {
-  const here = dirname(fileURLToPath(import.meta.url))
-  // Source SDK metadata has its own version; installed CLI manifests carry the release version.
-  const development =
-    basename(here) === 'open-science' &&
-    basename(dirname(here)) === 'packages' &&
-    existsSync(join(here, '../../src/main/node-entry.ts'))
-  const manifestPath = join(development ? join(here, '../..') : here, 'package.json')
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  if (
-    manifest.name !== (development ? 'open-science' : '@aipoch/open-science') ||
-    typeof manifest.version !== 'string' ||
-    !/^\d+\.\d+\.\d+(?:-[\da-zA-Z.-]+)?(?:\+[\da-zA-Z.-]+)?$/.test(manifest.version)
-  ) {
-    throw new Error(`Invalid Open-Science CLI metadata: ${manifestPath}`)
-  }
-  return { version: manifest.version, development }
-}
+const readCliMetadata = readCliInstallation
 
 const pathsCommand = async (options) => {
   const { development } = await readCliMetadata()
@@ -3064,7 +3139,7 @@ export const runCli = async (argv = process.argv.slice(2)) => {
             })
         }
         const { state } = await startCommand(
-          { configRoot: options.configRoot, open: false, port: 0, signal },
+          { configRoot: options.configRoot, open: false, port: 0, signal, mcpVersion: version },
           launchDeps
         )
         return { configRoot: state.configRoot, state, started: true }

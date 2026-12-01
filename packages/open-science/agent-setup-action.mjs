@@ -3,6 +3,11 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { OpenScienceApiError } from './index.mjs'
 import { verifyServiceConfigRoot } from './runtime-control.mjs'
+import {
+  assertServiceVersion,
+  authenticatedBackendVersion,
+  observeCliInstallation
+} from './upgrade-diagnostics.mjs'
 
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 
@@ -28,7 +33,38 @@ export const authenticatedSessionUrl = async (client, request, options) => {
       code: 'service_identity_unverified'
     })
   }
-  const target = await client.getSessionUrl(request, options)
+  const installation = options?.installation ?? (await observeCliInstallation())
+  const profile = client.configRoot
+  const backendVersion = authenticatedBackendVersion(health)
+  assertServiceVersion({ profile, backendVersion, installation })
+  const missingCapability = () => {
+    const message =
+      'The selected service does not provide the Session browser capability. Check the selected installation and restart the matching backend when safe.'
+    return Object.assign(new Error(message), {
+      code: 'session_browser_capability_missing',
+      details: {
+        code: 'session_browser_capability_missing',
+        category: 'deployment',
+        profile,
+        message,
+        requiresUser: true,
+        retryable: false,
+        next: [{ action: 'get_service_status' }],
+        backendVersion,
+        installationVersion: installation.version
+      }
+    })
+  }
+  if (health.rpcProtocolVersion !== undefined && health.rpcProtocolVersion !== 1)
+    throw missingCapability()
+  let target
+  try {
+    target = await client.getSessionUrl(request, options)
+  } catch (error) {
+    if (error?.status === 404 && (!error.code || error.code === 'not_found'))
+      throw missingCapability()
+    throw error
+  }
   if (target.projectId !== request.projectId || target.sessionId !== request.sessionId)
     throw new OpenScienceApiError('The service returned a different Project or Session.', {
       code: 'state_conflict'

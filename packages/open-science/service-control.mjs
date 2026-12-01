@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import { findServiceState, readWebToken } from './config-root.mjs'
-import { requestServiceLifetime } from './runtime-control.mjs'
+import { requestServiceLifetime, verifyServiceConfigRoot } from './runtime-control.mjs'
+import { authenticatedBackendVersion } from './upgrade-diagnostics.mjs'
 
 const isAlive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -46,8 +47,7 @@ const checkHealth = async (state, { fetch = globalThis.fetch, signal } = {}) => 
   })
   if (!response.ok) throw new Error(`Service health check failed (HTTP ${response.status}).`)
   const bootstrap = await response.json()
-  if (bootstrap?.configRoot && bootstrap.configRoot !== state.configRoot)
-    throw new Error('The service reported a different Config Root.')
+  if (bootstrap?.configRoot) await verifyServiceConfigRoot(state.configRoot, bootstrap.configRoot)
   return bootstrap
 }
 
@@ -82,6 +82,10 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
       lifetime &&
       owner.pid === instance.pid &&
       (instance.generation === undefined || instance.generation === lifetime.generation)
+    const version = bootstrap?.configRoot ? authenticatedBackendVersion(bootstrap) : null
+    const capabilities = Array.isArray(bootstrap?.taskCapabilities)
+      ? bootstrap.taskCapabilities.filter((name) => typeof name === 'string')
+      : undefined
     return {
       status: 'running',
       profile: state.configRoot,
@@ -95,10 +99,21 @@ export const getServiceStatus = async ({ configRoot, fetch, signal } = {}) => {
             stopping: lifetime.stopping
           }
         : 'unknown',
-      ...(typeof bootstrap?.version === 'string' ? { version: bootstrap.version } : {}),
-      ...(Array.isArray(bootstrap?.taskCapabilities)
-        ? { taskCapabilities: bootstrap.taskCapabilities }
-        : {})
+      ...(version ? { version, authenticatedVersion: version } : {}),
+      ...(lifetimeMatches
+        ? {
+            verifiedInstance: {
+              pid: owner.pid,
+              port: instance.port,
+              generation: lifetime.generation
+            }
+          }
+        : {}),
+      ...(lifetimeMatches && typeof owner.restartAdmission === 'string'
+        ? { restartAdmission: owner.restartAdmission }
+        : {}),
+      ...(capabilities ? { taskCapabilities: capabilities } : {}),
+      ...(bootstrap?.configRoot && capabilities ? { authenticatedCapabilities: capabilities } : {})
     }
   } catch (error) {
     return {

@@ -632,7 +632,8 @@ async function cliError(
 async function resourceAgents(
   handle: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
   taskCapabilities: string[] = [],
-  env?: Record<string, string>
+  env?: Record<string, string>,
+  version?: string
 ): Promise<{
   profile: string
   cli: (name: string, args?: Record<string, unknown>) => Promise<{ result: unknown }>
@@ -649,7 +650,7 @@ async function resourceAgents(
     }
     response.setHeader('content-type', 'application/json')
     if (request.url === '/api/bootstrap') {
-      response.end(JSON.stringify({ taskCapabilities, configRoot: profile }))
+      response.end(JSON.stringify({ taskCapabilities, configRoot: profile, appVersion: version }))
       return
     }
     void Promise.resolve(handle(request, response)).catch(() => response.writeHead(500).end())
@@ -691,6 +692,56 @@ async function resourceAgents(
       cliError(cliArgs(name), JSON.stringify(args), env)
   }
 }
+
+it('distinguishes the selected CLI, authenticated old backend, and grouped MCP processes', async () => {
+  const { version } = JSON.parse((await runCli(['version', '--json'])).stdout)
+  const mutations: string[] = []
+  const agent = await resourceAgents(
+    (request, response) => {
+      if (request.method !== 'GET') mutations.push(request.url ?? '')
+      response.writeHead(404).end()
+    },
+    ['task-artifacts'],
+    undefined,
+    '0.1.0'
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  await research.listTools()
+  const status = await core.callTool({ name: 'get_service_status' })
+  expect(status.structuredContent).toMatchObject({
+    result: {
+      status: 'running',
+      upgrade: {
+        profile: agent.profile,
+        installation: { version, cliPath: cli },
+        backend: { status: 'running', version: '0.1.0', capabilities: ['task-artifacts'] },
+        mcp: {
+          core: { version },
+          research: { version },
+          literature: { status: 'missing' }
+        },
+        compatibility: 'backend_older',
+        registry: { status: 'unchecked' },
+        next: [expect.objectContaining({ action: 'restart_service' })]
+      }
+    }
+  })
+  expect(JSON.parse((await runCli(['status', '--profile', agent.profile, '--json'])).stdout)).toMatchObject({
+    upgrade: {
+      installation: { version, cliPath: cli },
+      backend: { version: '0.1.0' },
+      compatibility: 'backend_older'
+    }
+  })
+  expect(
+    await cliError(['start', '--profile', agent.profile, '--no-open', '--json'])
+  ).toMatchObject({ error: { code: 'service_version_mismatch' } })
+  expect((await core.callTool({ name: 'start_service' })).structuredContent).toMatchObject({
+    error: { code: 'service_version_mismatch' }
+  })
+  expect(mutations).toEqual([])
+})
 
 it('reports OpenScience App holds and persistent running through real Core stdio', async () => {
   const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'

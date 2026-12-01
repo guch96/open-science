@@ -3077,7 +3077,7 @@ describe('local service CLI status', () => {
         requestServiceLifetime
       }
     )
-    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
       ...state,
       running: null,
       status: 'unreachable',

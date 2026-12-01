@@ -1589,7 +1589,8 @@ export const connectToOpenScience = async ({
   env,
   fetch,
   requestTimeoutMs,
-  signal
+  signal,
+  validateService
 } = {}) => {
   let client
   let lastError
@@ -1605,12 +1606,14 @@ export const connectToOpenScience = async ({
           fetch,
           requestTimeoutMs
         })
-        await candidate.health({ signal })
+        const bootstrap = await candidate.health({ signal })
+        await validateService?.(bootstrap, state.configRoot)
         candidate.configRoot = state.configRoot
         client = candidate
         return true
       } catch (error) {
         signal?.throwIfAborted()
+        if (error?.code === 'service_version_mismatch') throw error
         // A stale candidate must not hide an earlier authorization or configuration failure.
         const transportCode = error?.cause?.code ?? error?.code
         if (transportCode !== 'ECONNREFUSED') lastError = error
