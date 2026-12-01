@@ -67,6 +67,7 @@ Commands:
   paths       Show local CLI, Node and configuration discovery paths
   init        Create the local CLI configuration directory
   start       Start or connect to the local service and keep it running after the App exits
+  restart     Safely stop and start the selected Profile service
   stop        Revoke persistent running; stop if no App is connected (tasks may be interrupted)
   stop --force  Stop the local service even with an App connected; running tasks may be interrupted
   status      Show local service, CLI installation and MCP versions [--check-updates]
@@ -191,6 +192,7 @@ Options:
   --no-open              Do not open the browser after start
   --no-sandbox           Disable Chromium's process sandbox (security risk; start only)
   --force                Stop the local service even with an App connected; also supports codex login
+  --require-idle         Stop only after the selected Profile passes the restart admission check
   --json                 Emit one machine-readable result
   -v, --version          Print the local application version and exit
   -h, --help             Show this help`
@@ -212,6 +214,7 @@ const VALUE_OPTIONS = {
   '--openalex-key-env': 'openAlexKeyEnv',
   '--project': 'project',
   '--session': 'session',
+  '--generation': 'generation',
   '--cwd': 'cwd',
   '--prompt': 'prompt',
   '--prompt-file': 'promptFile',
@@ -331,6 +334,7 @@ const POSITIONAL_LIMITS = new Map([
   ['credential update', 1],
 
   ['start', 0],
+  ['restart', 0],
   ['init', 0],
   ['stop', 0],
   ['status', 0],
@@ -447,6 +451,8 @@ export const parseCliArgs = (argv) => {
     else if (arg === '--check-service' && command === 'tools') options.checkService = true
     else if (arg === '--check-updates' && command === 'status') options.checkUpdates = true
     else if (arg === '--force') options.force = true
+    else if (arg === '--require-idle' && (command === 'stop' || command === 'restart'))
+      options.requireIdle = true
     else if (arg === '--confirm') options.confirm = true
     else if (arg === '--jsonl') options.jsonl = true
     else if (arg === '--wait') options.wait = true
@@ -711,7 +717,11 @@ export const parseCliArgs = (argv) => {
   if (options.noSandbox && command !== 'start') {
     throw new CliUsageError('--no-sandbox requires start.')
   }
-  if (options.force && command !== 'stop' && (command !== 'codex' || subcommand !== 'login')) {
+  if (
+    options.force &&
+    !['stop', 'restart'].includes(command) &&
+    (command !== 'codex' || subcommand !== 'login')
+  ) {
     throw new CliUsageError('--force requires stop or codex login.')
   }
   const isProviderSetup = command === 'provider' && subcommand === 'setup'
@@ -1335,7 +1345,13 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   }
   const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
     state.configRoot,
-    options.force ? 'force-stop' : 'stop',
+    options.requireIdle
+      ? options.force
+        ? 'stop-for-restart'
+        : 'stop-if-idle'
+      : options.force
+        ? 'force-stop'
+        : 'stop',
     deps.fetch
   )
   if (service) {
@@ -1372,6 +1388,13 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     )
     return result
   }
+  if (options.requireIdle)
+    throw Object.assign(
+      new Error(
+        'This older service cannot prove safe restart admission. Stop it from its original App or update the service first.'
+      ),
+      { code: 'restart_admission_unavailable' }
+    )
   if (options.force)
     throw Object.assign(
       new Error(
@@ -1433,6 +1456,34 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   if (deps.setExitCode) deps.setExitCode(1)
   else process.exitCode = 1
   return { result: 'shutdown-requested', completionStatus: 'unconfirmed', notice }
+}
+
+export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
+  const state = await findCurrentState(options, deps)
+  if (!state) throw new Error('Open-Science is not running.')
+  const instance = {
+    pid: state.pid,
+    port: state.port,
+    ...(state.generation ? { generation: state.generation } : {})
+  }
+  if (options.force && options.generation && instance.generation !== options.generation)
+    throw Object.assign(new Error('The observed service generation is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  if (options.force && !options.generation)
+    throw new CliUsageError('restart --force requires --generation from status --json.')
+  await stopCommand(
+    { ...options, force: options.force === true, requireIdle: true, instance, open: false },
+    { ...deps, log: () => {}, warn: () => {} }
+  )
+  const started = await startCommand(
+    { ...options, force: undefined, open: false, json: false },
+    { ...deps, log: () => {}, warn: () => {} }
+  )
+  if (options.json) deps.log(JSON.stringify({ result: 'restarted', ...started.state }))
+  else if (options.open !== false) openBrowser(await authenticatedUrl(started.state, deps))
+  return { result: 'restarted', ...started }
 }
 
 export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
@@ -3142,14 +3193,15 @@ export const runCli = async (argv = process.argv.slice(2)) => {
         )
         return { configRoot: state.configRoot, state, started: true }
       },
-      stopService: async ({ mode, instance, signal }) => {
+      stopService: async ({ mode, instance, requireIdle, signal }) => {
         const result = await stopCommand(
           {
             configRoot: options.configRoot,
             force: mode === 'force',
             json: true,
             signal,
-            instance
+            instance,
+            requireIdle
           },
           { ...DEFAULT_DEPS, log: () => {}, sleep: (ms) => delay(ms, undefined, { signal }) }
         )
@@ -3159,6 +3211,7 @@ export const runCli = async (argv = process.argv.slice(2)) => {
   } else if (command === 'init') await initCommand(options)
   else if (command === 'start') await startCommand(options)
   else if (command === 'stop') await stopCommand(options)
+  else if (command === 'restart') await restartCommand(options)
   else if (command === 'status') await statusCommand(options)
   else if (command === 'url') await urlCommand(options)
   else if (command === 'codex' && parsed.subcommand === 'login') await codexLoginCommand(options)

@@ -149,7 +149,14 @@ export const startService = async ({ signal, start } = {}) => {
   }
 }
 
-export const stopService = async ({ configRoot, mode, instance, signal, stop } = {}) => {
+export const stopService = async ({
+  configRoot,
+  mode,
+  instance,
+  requireIdle,
+  signal,
+  stop
+} = {}) => {
   if (mode !== 'normal' && mode !== 'force')
     throw Object.assign(new Error('Stop mode must be normal or force.'), {
       code: 'invalid_request'
@@ -179,5 +186,5 @@ export const stopService = async ({ configRoot, mode, instance, signal, stop } =
       code: 'state_conflict',
       status: 409
     })
-  return stop({ mode, instance: current, signal })
+  return stop({ mode, instance: current, requireIdle: requireIdle === true, signal })
 }

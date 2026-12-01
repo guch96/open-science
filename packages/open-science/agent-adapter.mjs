@@ -1742,7 +1742,8 @@ const definitions = [
         port: z.number().int().positive(),
         generation: z.string().min(1).optional()
       }),
-      source: z.literal('user_relay')
+      source: z.literal('user_relay'),
+      requireIdle: z.boolean().optional()
     }),
     { ...setupWrite, destructiveHint: true },
     (args, context) =>
@@ -1750,9 +1751,42 @@ const definitions = [
         configRoot: context.configRoot,
         mode: args.mode,
         instance: args.instance,
+        requireIdle: args.requireIdle === true,
         signal: context.signal,
         stop: context.stopService
       })
+  ),
+  localCapability(
+    'restart_service',
+    'setup',
+    'Restart the selected Profile service after the user authorizes the observed instance. Normal restart requires confirmed idle admission. Force restart is generation-bound and may interrupt work.',
+    z.strictObject({
+      mode: z.enum(['normal', 'force']),
+      instance: z.strictObject({
+        pid: z.number().int().positive(),
+        port: z.number().int().positive(),
+        generation: z.string().min(1).optional()
+      }),
+      source: z.literal('user_relay')
+    }),
+    { ...setupWrite, destructiveHint: true },
+    async (args, context) => {
+      const stopped = await stopLocalService({
+        configRoot: context.configRoot,
+        mode: args.mode,
+        instance: args.instance,
+        requireIdle: true,
+        signal: context.signal,
+        stop: context.stopService
+      })
+      if (stopped.status !== 'stopped') return { stopped, restarted: false }
+      const started = await startLocalService({
+        configRoot: context.configRoot,
+        signal: context.signal,
+        start: context.startService
+      })
+      return { stopped, started, restarted: true, next: [{ action: 'get_service_status' }] }
+    }
   ),
   localDiscovery(
     'list_capabilities',
