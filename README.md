@@ -243,17 +243,17 @@ Use this order when an Agent handles a package:
    directory is not on `PATH`, add the line shown in Settings, open a new terminal, and check again.
    See the [launcher instructions](packages/open-science/CLI.md#desktop-package-launchers-including-debianwsl)
    for macOS, Linux and Windows details.
-3. Check the installed CLI with `open-science version --json`. When using MCP, connect the three
-   local stdio groups `open-science-core`, `open-science-research`, and
-   `open-science-literature`, then use capability discovery and Core's `check_session_import`.
-   A version number alone does not prove that the selected Profile, service and
-   `import_session` capability are ready.
+3. If you have not configured MCP yet, follow
+   [Connect your own agent through MCP](#connect-your-own-agent-through-mcp) to connect the three
+   local stdio groups `open-science-core`, `open-science-research`, and `open-science-literature`.
+   Once connected, use capability discovery and Core's `check_session_import` to verify
+   `import_session`, the selected Profile, backend support, and local file access.
 4. After the user asks to import, prefer Core MCP's `import_session`, then the CLI's
    `open-science session import`, and use Desktop's manual import as a fallback. Follow the
    [CLI/MCP package workflow](packages/open-science/CLI.md#session-package-export-and-import) for
    the exact arguments and readiness result. If the automatic-import check is blocked, report the
    reason and use the supported older import path or ask the user to upgrade; do not bypass the
-   check by guessing a Profile or version.
+   check by guessing a Profile.
 5. Inspect the completed result with `get_session` and verify the returned Project, Session and
    `readOnly: true` state. Review the package summary and historical Artifacts as needed. Import
    does not copy the source Provider, model, API key, OAuth session or external credentials into

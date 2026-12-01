@@ -1162,16 +1162,31 @@ it('exposes exact Project file discovery and reads only through Research', async
   )
 })
 
-it('does not report automatic package import readiness for an unknown MCP version', async () => {
-  const { client } = await groupedHarness(vi.fn(), 'core', { version: 'unknown' })
+it('reports automatic import readiness with an unknown MCP version when support is verified', async () => {
+  const configRoot = await mkdtemp(join(tmpdir(), 'osci-import-readiness-'))
+  cleanup.push(() => rm(configRoot, { recursive: true, force: true }))
+  const sourcePath = join(configRoot, 'research.science')
+  await writeFile(sourcePath, 'The readiness probe checks access to this file.')
+  const sdk = {
+    configRoot,
+    health: vi.fn().mockResolvedValue({ configRoot, taskCapabilities: ['agent-package-import'] }),
+    checkAgentPackageSource: vi
+      .fn()
+      .mockResolvedValue({ profile: configRoot, sourceReadable: true })
+  }
+  const { client } = await groupedHarness(vi.fn().mockResolvedValue(sdk), 'core', {
+    configRoot,
+    version: 'unknown'
+  })
   const result = await client.callTool({
     name: 'check_session_import',
-    arguments: { sourcePath: join(process.cwd(), 'research.science') }
+    arguments: { sourcePath, expectedProfile: configRoot }
   })
   expect(result.isError).not.toBe(true)
-  expect(result.structuredContent).toMatchObject({
-    result: { automaticImportReady: false, version: null, reason: 'version_unknown' }
+  expect(result.structuredContent).toEqual({
+    result: { automaticImportReady: true, profile: configRoot }
   })
+  expect(sdk.checkAgentPackageSource).toHaveBeenCalledWith(sourcePath, expect.any(Object))
 })
 
 it('keeps the package import check in Core and rejects caller-supplied version overrides', async () => {

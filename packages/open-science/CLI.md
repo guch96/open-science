@@ -1094,8 +1094,8 @@ printf '%s\n' '{"sourcePath":"/absolute/path/attached.science"}' \
   | open-science tools call check_session_import --profile /absolute/path/profile --json
 ```
 
-The check uses the CLI's reported version or the MCP handshake version and verifies the selected
-Profile, backend support, and file access from both the adapter and backend. Pass
+The check verifies the import capability, selected Profile, backend support, and file access from
+both the adapter and backend. Pass
 `expectedProfile` when the destination is already known. Check `automaticImportReady`; a
 blocked check returns a reason and next steps. The check does not import or validate the archive.
 

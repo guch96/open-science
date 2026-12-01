@@ -8,7 +8,6 @@ import { z } from 'zod'
 import { verifyLocalFile } from './local-file-delivery.mjs'
 import { verifyServiceConfigRoot } from './runtime-control.mjs'
 
-const minimumAutomaticImportVersion = '1.3.6'
 const defaultWaitMs = 30_000
 const pollIntervalMs = 250
 const serviceCapability = 'agent-package-operations'
@@ -363,43 +362,14 @@ async function requirePackageOperations(
     throw new AgentError('unsupported_capability', { requiresUser: true })
 }
 
-function releaseVersion(value) {
-  const match =
-    typeof value === 'string' &&
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i.exec(
-      value
-    )
-  if (!match) return
-  const numbers = match.slice(1, 4).map(Number)
-  if (numbers.every(Number.isSafeInteger)) return { numbers, prerelease: Boolean(match[4]) }
-}
-
 async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
-  const { getClient, hasCapability, mcpVersion, signal } = context
-  const version = releaseVersion(mcpVersion)
-  const facts = { minimumAutomaticImportVersion, version: version ? mcpVersion : null }
+  const { getClient, hasCapability, signal } = context
   const blocked = (reason, message, action) => ({
-    ...facts,
     automaticImportReady: false,
     reason,
     message,
     next: [{ action }, { action: 'manual_desktop_import' }]
   })
-  if (!version)
-    return blocked(
-      'version_unknown',
-      'The CLI or MCP version could not be verified.',
-      'update_client'
-    )
-  const minimum = releaseVersion(minimumAutomaticImportVersion).numbers
-  const difference = version.numbers.map((part, index) => part - minimum[index]).find(Boolean)
-  if (difference < 0 || (difference === undefined && version.prerelease)) {
-    return blocked(
-      'version_below_minimum',
-      'The CLI or MCP version is below the automatic import minimum.',
-      'update_client'
-    )
-  }
   if (!hasCapability('import_session')) {
     return blocked(
       'import_not_exposed',
@@ -496,7 +466,7 @@ async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
       'choose_local_package_path'
     )
 
-  return { ...facts, automaticImportReady: true, profile: source.profile }
+  return { automaticImportReady: true, profile: source.profile }
 }
 
 async function startPackageOperation(client, expected, waitMs, signal, start, AgentError) {

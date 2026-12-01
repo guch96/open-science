@@ -847,8 +847,8 @@ it('recovers the original import after a lost admission response and does not co
   )
 })
 
-it.each(['1.3.6', '1.3.7'])(
-  'checks the selected Profile before automatic import through CLI and Core at %s',
+it.each(['1.3.5', '1.3.7'])(
+  'checks the selected Profile and imports through CLI and Core with reported version %s',
   async (version) => {
     await withPackageService(
       async ({ root, sdk, callCli }) => {
@@ -857,8 +857,6 @@ it.each(['1.3.6', '1.3.7'])(
         const check = { sourcePath, expectedProfile: root }
         const ready = {
           automaticImportReady: true,
-          minimumAutomaticImportVersion: '1.3.6',
-          version,
           profile: root
         }
         expect(sdk.getServerVersion()).toMatchObject({ name: 'open-science-core', version })
@@ -867,8 +865,8 @@ it.each(['1.3.6', '1.3.7'])(
         )
         const mcpCheck = await sdk.callTool({ name: 'check_session_import', arguments: check })
         expect(mcpCheck.isError).not.toBe(true)
-        expect(content(mcpCheck).result).toMatchObject(ready)
-        expect(JSON.parse((await callCli('check_session_import', check)).stdout)).toMatchObject({
+        expect(content(mcpCheck).result).toEqual(ready)
+        expect(JSON.parse((await callCli('check_session_import', check)).stdout)).toEqual({
           result: ready
         })
         const args = { sourcePath, automatic: { profile: root } }
@@ -892,47 +890,6 @@ it.each(['1.3.6', '1.3.7'])(
     )
   }
 )
-
-it('keeps the original explicit import available below the automatic import minimum', async () => {
-  await withPackageService(
-    async ({ root, sdk, callCli }) => {
-      const sourcePath = join(root, 'restore.science')
-      await copyFile(artifactPackage, sourcePath)
-      const blocked = {
-        automaticImportReady: false,
-        minimumAutomaticImportVersion: '1.3.6',
-        version: '1.3.5',
-        reason: 'version_below_minimum'
-      }
-      const check = { sourcePath, expectedProfile: root }
-      expect(sdk.getServerVersion()).toMatchObject({ version: '1.3.5' })
-      expect(
-        content(await sdk.callTool({ name: 'check_session_import', arguments: check }))
-      ).toMatchObject({ result: blocked })
-      expect(JSON.parse((await callCli('check_session_import', check)).stdout)).toMatchObject({
-        result: blocked
-      })
-
-      const automaticImport = await sdk.callTool({
-        name: 'import_session',
-        arguments: { sourcePath, automatic: { profile: root } }
-      })
-      expect(automaticImport.isError).toBe(true)
-      expect(content(automaticImport).error).toMatchObject({
-        ...blocked,
-        code: 'automatic_import_unavailable'
-      })
-      expect(JSON.parse((await callCli('list_sessions', {})).stdout).result).toEqual([])
-      const legacyImport = await sdk.callTool({ name: 'import_session', arguments: { sourcePath } })
-      expect(legacyImport.isError).not.toBe(true)
-      expect(content(legacyImport).result).toMatchObject({
-        completionStatus: 'completed',
-        session: { readOnly: true }
-      })
-    },
-    { seedSource: false, reportedVersion: '1.3.5', mcpGroup: 'core' }
-  )
-})
 
 it('rechecks the Profile and file when submitting an automatic import', async () => {
   await withPackageService(
