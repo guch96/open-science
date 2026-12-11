@@ -1834,8 +1834,15 @@ test('persists two turns in each of ten concurrent Research MCP conversations', 
   const invocations = await app.readFakeAgentPrompts()
   expect(invocations).toHaveLength(20)
   for (const { first, followup } of expected) {
-    expect(invocations.filter(({ prompt }) => prompt.trim().endsWith(first))).toHaveLength(1)
-    expect(invocations.filter(({ prompt }) => prompt.trim().endsWith(followup))).toHaveLength(1)
+    // Context replay can include the first prompt before the latest user input.
+    const firstInvocations = invocations.filter(
+      ({ prompt }) => prompt.includes(first) && !prompt.includes('Continue storage conversation ')
+    )
+    expect(firstInvocations, first).toHaveLength(1)
+    expect(
+      invocations.filter(({ prompt }) => prompt.includes(followup)),
+      followup
+    ).toHaveLength(1)
   }
   await testInfo.attach('concurrent-storage-results', {
     contentType: 'application/json',
