@@ -138,7 +138,8 @@ type WorkspacePageProps = {
   retrySessionLoad?: (projectId: string, sessionId: string) => void
   persistenceBlockedSessionIds?: readonly string[]
   persistenceWriteIssues?: readonly SessionWriteIssue[]
-  onReviewPersistence?: () => void
+  onRetryPersistence?: (target: string) => void
+  onDiscardPersistence?: (issue: SessionWriteIssue) => void
   onSessionSizeLimit?: (sessionId: string) => void
   canDeleteConversations: boolean
   isPreviewPresentationActive?: boolean
@@ -185,7 +186,8 @@ const WorkspacePage = ({
   retrySessionLoad,
   persistenceBlockedSessionIds = [],
   persistenceWriteIssues = [],
-  onReviewPersistence,
+  onRetryPersistence,
+  onDiscardPersistence,
   onSessionSizeLimit = () => undefined,
   canDeleteConversations,
   isPreviewPresentationActive = true
@@ -444,6 +446,13 @@ const WorkspacePage = ({
         : storedActiveSession,
     [hasPersistedActiveFixLoop, storedActiveSession]
   )
+  const persistenceIssue =
+    activeSession &&
+    persistenceWriteIssues.find(
+      (issue) =>
+        issue.sessionId === activeSession.id &&
+        (!issue.projectId || issue.projectId === activeSession.projectId)
+    )
   const activeSessionLoadError = activeSession
     ? sessionLoadErrorsBySession[`${activeSession.projectId}\0${activeSession.id}`]
     : undefined
@@ -2018,9 +2027,7 @@ const WorkspacePage = ({
                     persistenceBlocked: persistenceBlockedSessionIds.includes(
                       activeSession?.id ?? ''
                     ),
-                    persistenceIssue: persistenceWriteIssues.find(
-                      ({ sessionId }) => sessionId === activeSession?.id
-                    ),
+                    persistenceIssue,
                     actionError: visibleActionError,
                     actionErrorCode:
                       !activeSession && visibleActionError === actionError
@@ -2124,7 +2131,11 @@ const WorkspacePage = ({
                   }}
                   sessionTools={{
                     newConversation: openNewConversation,
-                    reviewPersistence: onReviewPersistence,
+                    retryPersistence: onRetryPersistence,
+                    discardPersistence:
+                      persistenceIssue?.canDiscard && onDiscardPersistence
+                        ? () => onDiscardPersistence(persistenceIssue)
+                        : undefined,
                     menuBindings: createSessionActionBindings({
                       canMutateConversations: isSessionPersistenceReady,
                       canDeleteConversations: false,
