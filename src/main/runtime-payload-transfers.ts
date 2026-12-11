@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   MAX_RUNTIME_PAYLOAD_BYTES,
+  MAX_RUNTIME_PAYLOAD_TRANSFERS,
   RUNTIME_PAYLOAD_CHANNELS,
   RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   RUNTIME_PAYLOAD_READ_CHANNELS,
@@ -23,7 +24,6 @@ import type { CallerContext } from './caller-context'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 
 const logger = createLogger('runtime-payload-transfers')
-const MAX_TRANSFERS = 4
 const MAX_WAITING = 32
 const ADMISSION_WAIT_MS = 10_000
 const MAX_TEMP_BYTES = 1024 * 1024 * 1024
@@ -100,7 +100,7 @@ export class RuntimePayloadTransfers {
 
   private async acquireRead(lease: ApplicationCallerLease, signal: AbortSignal): Promise<void> {
     // Bound domain work before its size is known, separately from retained snapshot slots.
-    if (this.pendingReads < MAX_TRANSFERS) {
+    if (this.pendingReads < MAX_RUNTIME_PAYLOAD_TRANSFERS) {
       this.pendingReads += 1
       return
     }
@@ -378,7 +378,7 @@ export class RuntimePayloadTransfers {
   private canAdmit(lease: ApplicationCallerLease, bytes: number): boolean {
     return (
       !this.documents.has(lease) &&
-      this.entries.size < MAX_TRANSFERS &&
+      this.entries.size < MAX_RUNTIME_PAYLOAD_TRANSFERS &&
       this.reservedBytes + bytes <= MAX_TEMP_BYTES
     )
   }
@@ -388,7 +388,7 @@ export class RuntimePayloadTransfers {
     // lease the oldest request has priority even when a smaller one would fit first.
     const waitingLeases = new Set<ApplicationCallerLease>()
     for (const waiter of this.transferWaiters) {
-      if (this.entries.size >= MAX_TRANSFERS) break
+      if (this.entries.size >= MAX_RUNTIME_PAYLOAD_TRANSFERS) break
       if (waitingLeases.has(waiter.lease)) continue
       waitingLeases.add(waiter.lease)
       if (this.canAdmit(waiter.lease, waiter.bytes)) waiter.grant()
