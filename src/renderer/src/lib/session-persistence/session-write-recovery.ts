@@ -60,6 +60,7 @@ type RetainedWrite = {
   retainedAt: number
   state: 'checking' | 'failed'
   reviewRequired: boolean
+  commandsNotSubmitted: boolean
   error: unknown
   intent?: SessionWriteIntent
   manifest?: SaveSessionManifestRequest
@@ -99,6 +100,7 @@ export class SessionWriteRecovery {
   constructor(
     private readonly policy: {
       satisfied: (intent: SessionWriteIntent, authority: SessionWriteResult) => boolean
+      acknowledge?: (write: RetainedSessionWrite, authority: PersistedChatSession) => void
       reviewConfirmed?: (
         intent: SessionWriteIntent,
         authority: PersistedChatSession
@@ -285,9 +287,9 @@ export class SessionWriteRecovery {
       if (this.attempts.get(target) === version) {
         const retained = this.writes.get(target)
         if (
-          !retained ||
-          (retained.intent && result && this.policy.satisfied(retained.intent, result)) ||
-          (manifest && retained.manifest?.lastSessionId === manifest.lastSessionId)
+          retained?.version === version &&
+          ((retained.intent && result && this.policy.satisfied(retained.intent, result)) ||
+            (manifest && retained.manifest?.lastSessionId === manifest.lastSessionId))
         )
           this.clear(target, retained, {
             reason: 'save-acknowledged',
@@ -304,16 +306,25 @@ export class SessionWriteRecovery {
         } catch {
           // Serialization itself may be the failure. Preserve the original error and quit gate.
         }
+        const code = parseApplicationCommandError(error)?.code
+        const needsConfirmation =
+          isDesktopRuntimeConnectionError(error) || code === 'payload-write-unconfirmed'
+        // A later refusal cannot establish non-submission for older, merged commands.
+        const capacityRefusal = code === 'payload-capacity-busy'
         const retained: RetainedWrite = {
           target,
           version: Math.max(version, previous?.version ?? 0),
           retainedAt: previous?.retainedAt ?? performance.now(),
           error,
-          state: isDesktopRuntimeConnectionError(error) ? 'checking' : 'failed',
+          state: needsConfirmation ? 'checking' : 'failed',
+          commandsNotSubmitted:
+            capacityRefusal &&
+            (!previous?.intent?.options?.conversationCommands?.length ||
+              previous.commandsNotSubmitted),
           reviewRequired:
+            capacityRefusal ||
             previous?.reviewRequired === true ||
-            isDesktopRuntimeConnectionError(error) ||
-            parseApplicationCommandError(error)?.code === 'payload-write-unconfirmed' ||
+            needsConfirmation ||
             isSessionRevisionConflictError(error),
           intent:
             previous && previous.version > version
@@ -336,6 +347,15 @@ export class SessionWriteRecovery {
     } finally {
       if (this.attempts.get(target) === version) this.attempts.delete(target)
     }
+  }
+
+  confirmAuthority(write: RetainedSessionWrite, authority: PersistedChatSession): void {
+    if (this.writes.get(write.target) !== write) return
+    this.policy.acknowledge?.(write, authority)
+    this.clear(write.target, write, {
+      reason: 'authority-confirmed',
+      actualRevision: authority.revision
+    })
   }
 
   async reconcile(
@@ -369,10 +389,11 @@ export class SessionWriteRecovery {
             sessionConfirmed && write.intent && authority
               ? this.policy.reviewConfirmed?.(write.intent, authority)
               : undefined
-          if (
-            (sessionConfirmed && !reviewReason) ||
-            (write.manifest && write.manifest.lastSessionId === manifest.lastSessionId)
-          ) {
+          if (sessionConfirmed && !reviewReason && authority) {
+            this.confirmAuthority(write, authority)
+            return
+          }
+          if (write.manifest && write.manifest.lastSessionId === manifest.lastSessionId) {
             this.clear(write.target, write, {
               reason: 'authority-confirmed',
               ...(actualRevision !== undefined ? { actualRevision } : {})

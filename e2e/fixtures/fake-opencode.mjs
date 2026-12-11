@@ -1783,6 +1783,18 @@ if (process.argv.includes('--version')) {
             ? rawPrompt.slice(controlStart)
             : rawPrompt
       await captureProviderPrompt(context.params.sessionId, prompt)
+      const storageFollowup = rawPrompt.match(/Continue storage conversation \d+\./gu)?.at(-1)
+      if (storageFollowup) {
+        await context.client.notify(acp.methods.client.session.update, {
+          sessionId: context.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: `e2e-storage-${fixtureInstanceId}${nextMessageId++}`,
+            content: { type: 'text', text: `Saved reply: ${storageFollowup}` }
+          }
+        })
+        return { stopReason: 'end_turn' }
+      }
       // Keep real imported history in the request, but route this opt-in performance turn before
       // any historical text can match another fixture. This branch never executes a tool.
       if (rawPrompt.includes(OFFICIAL_SCIENCE_UI_STREAM_PROMPT)) {

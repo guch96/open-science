@@ -312,7 +312,10 @@ describe('desktop projection of application commands and events', () => {
     })
     await Promise.all(abandoned)
     // The runtime still counts these requests; the client must not exceed its admission limit.
-    await expect(client.invokeHost('projects:list')).rejects.toThrow('Too many pending')
+    await expect(client.invokeHost('projects:list')).rejects.toMatchObject({
+      code: 'payload-capacity-busy',
+      message: 'Too many pending desktop requests.'
+    })
     release()
     await vi.waitFor(async () => expect(await client.invokeHost('projects:list')).toEqual([]))
     expect(onDisconnect).not.toHaveBeenCalled()

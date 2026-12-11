@@ -1412,6 +1412,12 @@ const createOrderedSessionPersistence = (
 ): OrderedSessionPersistence => {
   const recovery = new SessionWriteRecovery({
     satisfied: isSessionWriteSatisfied,
+    acknowledge: (write, authority) => {
+      acknowledgeSession(authority)
+      acknowledgeSessionConversationCommands(authority)
+      trackConversationCommandOutcome(write.target, write.intent?.options, authority)
+      failedWritesByTarget.delete(write.target)
+    },
     // Reconciliation can read while writes are gated. Keep the exact prepare receipt for Retry.
     reviewConfirmed: (intent, authority) =>
       confirmedPromptPreparationForRollback(intent, authority)
@@ -2956,8 +2962,37 @@ const createStoreSaver = (
             ? toPersistedSession(hydrateSession(acknowledgedSessions.get(session.id)!))
             : undefined
         )
-      )
+      ) {
+        const write = isForced ? persistence.recovery.get(target) : undefined
+        const intent = write?.intent
+        if (write && intent) {
+          tasks.push({
+            target,
+            failureContext: {},
+            run: async () => {
+              const epoch = getDesktopRuntimeEpoch()
+              const durable = await loadPersistedSession(
+                { projectId: intent.session.projectId, sessionId: intent.session.id },
+                api,
+                { bypassCache: true }
+              )
+              if (persistence.recovery.get(target) !== write) return
+              assertDesktopRuntimeWrite(epoch)
+              if (
+                !durable ||
+                !isSessionWriteSatisfied(intent, durable) ||
+                confirmedPromptPreparationForRollback(intent, durable)
+              ) {
+                const error = new SessionWriteUnconfirmedError()
+                persistence.recovery.fail(target, error, write)
+                throw error
+              }
+              persistence.recovery.confirmAuthority(write, durable)
+            }
+          })
+        }
         continue
+      }
 
       const hasUnsavedLocalTitle =
         session.unsavedTitle === true && Boolean(authority && session.title !== authority.title)
@@ -3997,19 +4032,13 @@ const useSessionPersistence = (
               continue
             }
             if (authority && isSessionWriteSatisfied(intent, authority)) {
-              liveSessionPersistence.acknowledgeSession(authority)
-              acknowledgeSessionConversationCommands(authority)
-              liveSessionPersistence.recovery.clear(target, write, {
-                reason: 'authority-confirmed',
-                ...(actualRevision !== undefined ? { actualRevision } : {})
-              })
-              liveSessionPersistence.clearWriteFailure(target)
+              liveSessionPersistence.recovery.confirmAuthority(write, authority)
               const preparation = confirmedPromptPreparationForRollback(intent, authority)
               if (preparation) await rollbackRecoveredPrompt(preparation)
               continue
             }
             // Missing bounded command receipts are not evidence that a command did not run.
-            if (intent.options?.conversationCommands?.length) {
+            if (intent.options?.conversationCommands?.length && !write.commandsNotSubmitted) {
               reason = 'missing-command-receipts'
               throw new SessionWriteUnconfirmedError()
             }
@@ -4065,14 +4094,19 @@ const useSessionPersistence = (
                 sessionWriteBaseRevision(intent),
                 authority ? sessionRevision(authority) : 0
               )
+            const source = useSessionStore
+              .getState()
+              .sessions.find(
+                (session) =>
+                  session.id === intent.session.id && session.projectId === intent.session.projectId
+              )
             const durable = await liveSessionPersistence.saveSession(candidate, {
               ...intent.options,
               expectedRevision: authority ? sessionRevision(authority) : 0
             })
-            const current = useSessionStore.getState().sessions.find(({ id }) => id === durable.id)
-            if (current)
+            if (source)
               useSessionStore.getState().applyDurableSessionProjection({
-                source: current,
+                source,
                 session: durable,
                 mode: 'replace-persisted-if-current'
               })
