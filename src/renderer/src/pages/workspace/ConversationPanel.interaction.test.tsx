@@ -1072,7 +1072,7 @@ describe('ConversationPanel header spacing', () => {
   it.each(['connection', 'conflict'] as const)(
     'keeps a %s write explanation and recovery entry local after the global warning closes',
     (kind) => {
-      const reviewPersistence = vi.fn()
+      const retryPersistence = vi.fn()
       renderPanel({
         view: {
           persistenceBlocked: true,
@@ -1085,7 +1085,7 @@ describe('ConversationPanel header spacing', () => {
             reviewRequired: true
           }
         },
-        sessionTools: { reviewPersistence }
+        sessionTools: { retryPersistence }
       })
 
       expect(container.textContent).not.toContain('256 MiB')
@@ -1096,11 +1096,11 @@ describe('ConversationPanel header spacing', () => {
           : 'This conversation changed in another window. Local changes are retained.'
       )
       const review = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Review recovery options'
+        (button) => button.textContent === 'Retry'
       )
       expect(review).toBeDefined()
       act(() => review!.click())
-      expect(reviewPersistence).toHaveBeenCalledOnce()
+      expect(retryPersistence).toHaveBeenCalledExactlyOnceWith('session:session-1')
     }
   )
 

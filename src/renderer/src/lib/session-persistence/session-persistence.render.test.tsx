@@ -158,8 +158,15 @@ describe('session persistence startup', () => {
         >
           Dismiss write warning
         </button>
-        <button type="button" data-testid="retry-writes" onClick={persistence.retryWrites}>
+        <button type="button" data-testid="retry-writes" onClick={() => persistence.retryWrites()}>
           Retry writes
+        </button>
+        <button
+          type="button"
+          data-testid="retry-first"
+          onClick={() => persistence.retryWrites('session:session-1')}
+        >
+          Retry first Session
         </button>
         <button type="button" data-testid="review-writes" onClick={persistence.reviewWriteIssues}>
           Review writes
@@ -1626,10 +1633,15 @@ describe('session persistence startup', () => {
   it('keeps a failed Session blocking flush when another Session saves successfully', async () => {
     let failedSessionWritesFail = true
     loadAll.mockReset().mockResolvedValue(emptyLoadResult())
-    saveSession.mockImplementation(async (session) => {
-      if (session.id === 'session-1' && failedSessionWritesFail) throw new Error('disk full')
-      return session
-    })
+    saveSession.mockImplementation(
+      async (session, options: Parameters<Window['api']['sessions']['saveSession']>[1]) => {
+        if (session.id === 'session-1' && failedSessionWritesFail) throw new Error('disk full')
+        return {
+          ...session,
+          runtimeConversationCommandIds: options?.conversationCommands?.map(({ id }) => id) ?? []
+        }
+      }
+    )
 
     await act(async () => root.render(<Probe />))
 
@@ -1642,30 +1654,49 @@ describe('session persistence startup', () => {
       })
       await Promise.resolve()
     })
+    const healthy = Array.from({ length: 9 }, (_, i) => `session-${i + 2}`)
     await act(async () => {
-      useSessionStore.getState().appendUserMessage({
-        sessionId: 'session-2',
-        content: 'Durable Session',
-        cwd: '/workspace/project',
-        projectId: 'project-a'
-      })
-      await Promise.resolve()
+      for (const sessionId of healthy) {
+        useSessionStore
+          .getState()
+          .appendUserMessage({
+            sessionId,
+            content: 'Durable Session',
+            cwd: '/workspace/project',
+            projectId: 'project-a'
+          })
+      }
     })
-
+    for (const sessionId of healthy)
+      await expect(flushSessionPersistence(`session:${sessionId}`)).resolves.toBeUndefined()
     await expect(flushSessionPersistence()).rejects.toThrow('disk full')
-    expect(saveSession.mock.calls.map(([session]) => session.id)).toEqual([
-      'session-1',
-      'session-2'
-    ])
+    expect(saveSession.mock.calls.map(([session]) => session.id)).toEqual(['session-1', ...healthy])
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
 
     failedSessionWritesFail = false
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')?.click()
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')?.click()
       await Promise.resolve()
     })
 
     await expect(flushSessionPersistence()).resolves.toBeUndefined()
-    expect(saveSession.mock.calls.at(-1)?.[0].id).toBe('session-1')
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    const beforeFollowUp = saveSession.mock.calls.length
+    await act(async () =>
+      useSessionStore
+        .getState()
+        .appendUserMessage({
+          sessionId: 'session-1',
+          content: 'Follow-up after storage recovery',
+          cwd: '/workspace/project',
+          projectId: 'project-a'
+        })
+    )
+    await expect(flushSessionPersistence('session:session-1')).resolves.toBeUndefined()
+    expect(saveSession.mock.calls.length).toBe(beforeFollowUp + 1)
+    expect(saveSession.mock.calls.at(-1)?.[0].messages.at(-1)?.content).toBe(
+      'Follow-up after storage recovery'
+    )
   })
 
   it('retains conflicting local changes until the user explicitly discards them', async () => {
@@ -2069,6 +2100,27 @@ describe('session persistence startup', () => {
     }
   )
 
+  it('keeps the Session pending if the backend epoch changes while checking a manual retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    const load = vi.fn(async () => original)
+    window.api.sessions.loadOne = load
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Keep local title'))
+    const confirmation = Promise.withResolvers<PersistedChatSession>()
+    load.mockImplementationOnce(() => confirmation.promise)
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')!.click()
+    )
+    await act(async () => {
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: ++recoveryEpoch })
+      confirmation.resolve(original)
+    })
+    expect(saveSession).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+  })
+
   it('retries an independent terminal failure alongside retained local changes', async () => {
     const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
     loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
@@ -2103,6 +2155,11 @@ describe('session persistence startup', () => {
     await act(async () =>
       useSessionStore.getState().renameSession(original.id, 'Retained local title')
     )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')!.click()
+    )
+    expect(retryTerminal).not.toHaveBeenCalled()
+    expect(saveSession.mock.calls.at(-1)?.[0].title).toBe('Retained local title')
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
     )
