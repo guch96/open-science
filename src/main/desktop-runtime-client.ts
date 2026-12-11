@@ -297,7 +297,7 @@ export async function connectDesktopRuntime(options: {
     // The runtime counts an abandoned request until its handler settles and closes the connection
     // above 256, so abandoned requests keep their slot until their late response arrives.
     if (pending.size + expiredRequests.size >= 256)
-      throw new Error('Too many pending desktop requests.')
+      throw new ApplicationCommandError('payload-capacity-busy', 'Too many pending desktop requests.')
     const id = ++requestId
     const response = new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject })
