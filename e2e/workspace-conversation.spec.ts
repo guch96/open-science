@@ -1722,6 +1722,7 @@ test('persists two turns in each of ten concurrent Research MCP conversations', 
   }
   const turns = Array.from({ length: 10 }, (_, i) => ({
     first: `Session ${i + 1}. Run the official science UI storage stream.`,
+    firstReply: `Official science UI stream complete. Session ${i + 1}.`,
     followup: `Continue storage conversation ${i + 1}.`
   }))
   try {
@@ -1807,7 +1808,7 @@ test('persists two turns in each of ten concurrent Research MCP conversations', 
   page = await app.restart({ retryPersistence: false })
   await page.getByRole('button', { name: PROJECT_NAME, exact: true }).click()
   const records = []
-  for (const { id, first, followup } of expected) {
+  for (const { id, first, firstReply, followup } of expected) {
     const messages = await page.evaluate(
       async (identity) =>
         (await window.api.sessions.loadOne(identity))?.messages
@@ -1820,7 +1821,7 @@ test('persists two turns in each of ten concurrent Research MCP conversations', 
       expect.objectContaining({
         role: 'agent',
         status: 'complete',
-        content: expect.stringContaining('Official science UI stream complete.')
+        content: expect.stringContaining(firstReply)
       }),
       expect.objectContaining({ role: 'user', content: followup }),
       expect.objectContaining({
