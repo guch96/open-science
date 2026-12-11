@@ -75,6 +75,7 @@ export type SessionWriteIssue = Readonly<{
   title?: string
   state: 'checking' | 'failed'
   kind: 'connection' | 'size-limit' | 'conflict' | 'storage'
+  retrying?: boolean
   canDiscard?: boolean
   reviewRequired?: boolean
   terminalScopes?: readonly NonNullable<AcpRuntimeEvent['terminalScope']>[]

@@ -2265,7 +2265,7 @@ type SessionPersistenceState = {
   startNewConversationAfterSizeLimit: () => void
   retrySessionLoad: (projectId: string, sessionId: string) => void
   retryLoad: () => void
-  retryWrites: () => void
+  retryWrites: (target?: string) => Promise<void>
   discardWrite: (target: string) => Promise<void>
 }
 
@@ -3520,7 +3520,7 @@ const useSessionPersistence = (
   const [loadWarning, setLoadWarning] = useState<string | undefined>(undefined)
   const [writeError, setWriteError] = useState<string | undefined>(undefined)
   const [writeErrorRetryable, setWriteErrorRetryable] = useState(true)
-  const [isRetryingWrites, setIsRetryingWrites] = useState(false)
+  const [retryingWriteTargets, setRetryingWriteTargets] = useState<ReadonlySet<string>>(new Set())
   const retryingTargets = useRef(new Set<string>())
   const sessionLoadGenerations = useRef(new Map<string, number>())
   const [persistenceBlockedSessionIds, setPersistenceBlockedSessionIds] = useState<
@@ -3529,6 +3529,7 @@ const useSessionPersistence = (
   const [loadAttempt, setLoadAttempt] = useState(0)
   const retrySelection = useRef<SessionHydrationSelection | undefined>(undefined)
   const terminalWriteFailures = useRef(new Map<string, AcpRuntimeEvent>())
+  const [untrackedWriteIssues, setUntrackedWriteIssues] = useState<readonly SessionWriteIssue[]>([])
   const [terminalWriteIssues, setTerminalWriteIssues] = useState<readonly SessionWriteIssue[]>([])
   const terminalFailureQuery = useRef(0)
   const terminalObserverMounted = useRef(false)
@@ -3588,6 +3589,32 @@ const useSessionPersistence = (
   }, [retainedWriteIssues, terminalWriteIssues, writeError, writeErrorRetryable])
 
   const presentOutstandingWriteFailures = useCallback((): void => {
+    // Some failures (including a preflight size limit) occur before a write intent is captured.
+    // Keep their owner visible during local recovery and in the quit summary as well.
+    const untracked: SessionWriteIssue[] = []
+    for (const target of failedWriteTargets.current) {
+      if (
+        liveSessionPersistence.recovery.has(target) ||
+        abandonedSizeLimitTargets.current.has(target)
+      )
+        continue
+      const sessionId = target.startsWith('session:') ? target.slice('session:'.length) : undefined
+      const session = sessionId
+        ? useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
+        : undefined
+      untracked.push({
+        target,
+        sessionId,
+        ...(session ? { projectId: session.projectId, title: session.title } : {}),
+        state: 'failed',
+        kind: sizeLimitTargets.current.has(target)
+          ? 'size-limit'
+          : revisionConflictTargets.current.has(target)
+            ? 'conflict'
+            : 'storage'
+      })
+    }
+    setUntrackedWriteIssues(untracked)
     const retained = liveSessionPersistence.recovery.getSnapshot()
     const checking = new Set(
       retained.filter(({ state }) => state === 'checking').map(({ target }) => target)
@@ -3691,7 +3718,7 @@ const useSessionPersistence = (
       current = false
     }
   }, [isReady, recovery.epoch, recovery.phase, retainedWriteIssues])
-  // Main retains the exact failed execution. The global storage alert owns its Retry, while
+  // Main retains the exact failed execution for its Session recovery action, while
   // missing records use the existing Session-local unavailable notice.
   const refreshTerminalWriteFailures = useCallback(async (): Promise<void> => {
     const list = window.api.sessions.listRuntimeTerminalFailures
@@ -3897,9 +3924,8 @@ const useSessionPersistence = (
       liveSessionPersistence.recovery.forget(target)
     }
     useSessionStore.getState().clearSelection()
-    setWriteError(undefined)
-    setWriteErrorRetryable(true)
-  }, [])
+    presentOutstandingWriteFailures()
+  }, [presentOutstandingWriteFailures])
   const retrySessionLoad = useCallback((projectId: string, sessionId: string): void => {
     const sessionLoadKey = `${projectId}\0${sessionId}`
     const next = { ...sessionLoadErrorsBySessionRef.current }
@@ -3989,235 +4015,257 @@ const useSessionPersistence = (
     catalogRefreshPending.current = false
     void refreshCatalogAfterHydration().catch(reportCatalogRefreshFailure)
   }, [isHydrated, isLoading, refreshCatalogAfterHydration, reportCatalogRefreshFailure])
-  const retryWrites = useCallback(() => {
-    const retained = liveSessionPersistence.recovery
-      .getSnapshot()
-      .filter(
-        ({ target, state, kind }) =>
-          state === 'failed' &&
-          kind !== 'size-limit' &&
-          liveSessionPersistence.recovery.get(target)?.reviewRequired
+  const retryWrites = useCallback(
+    async (selectedTarget?: string) => {
+      const matchesTarget = (target: string): boolean =>
+        selectedTarget === undefined || selectedTarget === target
+      const requestedTargets = new Set(
+        [
+          ...failedWriteTargets.current,
+          ...liveSessionPersistence.recovery.getSnapshot().map(({ target }) => target),
+          ...[...terminalWriteFailures.current.values()].map(
+            (event) => `session:${event.sessionId}`
+          )
+        ].filter((target) => matchesTarget(target) && !retryingTargets.current.has(target))
       )
-    if (retained.length > 0) {
-      if (retryingTargets.current.size > 0) return
-      for (const { target } of retained) retryingTargets.current.add(target)
-      setIsRetryingWrites(true)
-      void (async () => {
-        for (const { target } of retained) {
-          const write = liveSessionPersistence.recovery.get(target)
-          if (!write) continue
-          reportSessionWriteRecovery(write, { event: 'retry-started' })
-          if (!desktopRuntimeWritable()) {
-            reportSessionWriteRecovery(write, { event: 'retry-skipped', reason: 'runtime-changed' })
-            continue
-          }
-          let reason: RendererSessionWriteRecoveryDiagnostics['reason']
-          let actualRevision: number | undefined
-          try {
-            if (write.manifest) {
-              await liveSessionPersistence.saveManifest(write.manifest)
-              continue
-            }
-            const intent = write.intent
-            if (!intent) throw new SessionWriteUnconfirmedError()
-            const authority = await loadPersistedSession(
-              {
-                projectId: intent.session.projectId,
-                sessionId: intent.session.id
-              },
-              undefined,
-              { bypassCache: true }
-            )
-            actualRevision = authority?.revision
-            if (
-              liveSessionPersistence.recovery.get(target) !== write ||
-              !desktopRuntimeWritable()
-            ) {
+      if (requestedTargets.size === 0) return
+      for (const target of requestedTargets) retryingTargets.current.add(target)
+      setRetryingWriteTargets(new Set(retryingTargets.current))
+      try {
+        const retained = liveSessionPersistence.recovery
+          .getSnapshot()
+          .filter(
+            ({ target, state, kind }) =>
+              requestedTargets.has(target) &&
+              state === 'failed' &&
+              kind !== 'size-limit' &&
+              liveSessionPersistence.recovery.get(target)?.reviewRequired
+          )
+        if (retained.length > 0) {
+          for (const { target } of retained) {
+            const write = liveSessionPersistence.recovery.get(target)
+            if (!write) continue
+            reportSessionWriteRecovery(write, { event: 'retry-started' })
+            if (!desktopRuntimeWritable()) {
               reportSessionWriteRecovery(write, {
                 event: 'retry-skipped',
-                reason: !desktopRuntimeWritable() ? 'runtime-changed' : 'write-replaced'
+                reason: 'runtime-changed'
               })
               continue
             }
-            if (authority && isSessionWriteSatisfied(intent, authority)) {
-              liveSessionPersistence.recovery.confirmAuthority(write, authority)
-              const preparation = confirmedPromptPreparationForRollback(intent, authority)
-              if (preparation) await rollbackRecoveredPrompt(preparation)
-              continue
-            }
-            // Missing bounded command receipts are not evidence that a command did not run.
-            if (intent.options?.conversationCommands?.length && !write.commandsNotSubmitted) {
-              reason = 'missing-command-receipts'
-              throw new SessionWriteUnconfirmedError()
-            }
-            if (!authority && sessionWriteHasBase(intent)) {
-              reason = 'session-missing'
-              throw new SessionWriteUnconfirmedError()
-            }
-            let candidate: PersistedChatSession | undefined
-            if (intent.kind === 'fields') {
-              if (
-                authority &&
-                (authority.runtimeTranscriptOwner === 'main' ||
-                  Object.keys(intent.changes).every(
-                    (field) => field === 'title' || field === 'pinned'
-                  ))
-              ) {
-                candidate = structuredClone(authority)
-                for (const [field, change] of Object.entries(intent.changes)) {
-                  const key = field as SessionConflictRebaseField
-                  if (
-                    !sessionPreferenceValuesEqual(key, authority[key], change.after) &&
-                    !sessionPreferenceValuesEqual(key, authority[key], change.before)
-                  ) {
-                    candidate = undefined
-                    break
+            let reason: RendererSessionWriteRecoveryDiagnostics['reason']
+            let actualRevision: number | undefined
+            try {
+              if (write.manifest) {
+                await liveSessionPersistence.saveManifest(write.manifest)
+                continue
+              }
+              const intent = write.intent
+              if (!intent) throw new SessionWriteUnconfirmedError()
+              const epoch = getDesktopRuntimeEpoch()
+              const authority = await loadPersistedSession(
+                {
+                  projectId: intent.session.projectId,
+                  sessionId: intent.session.id
+                },
+                undefined,
+                { bypassCache: true }
+              )
+              actualRevision = authority?.revision
+              const runtimeChanged = !desktopRuntimeWritable() || epoch !== getDesktopRuntimeEpoch()
+              if (runtimeChanged || liveSessionPersistence.recovery.get(target) !== write) {
+                reportSessionWriteRecovery(write, {
+                  event: 'retry-skipped',
+                  reason: runtimeChanged ? 'runtime-changed' : 'write-replaced'
+                })
+                continue
+              }
+              if (authority && isSessionWriteSatisfied(intent, authority)) {
+                liveSessionPersistence.recovery.confirmAuthority(write, authority)
+                const preparation = confirmedPromptPreparationForRollback(intent, authority)
+                if (preparation) await rollbackRecoveredPrompt(preparation)
+                continue
+              }
+              // Missing bounded command receipts are not evidence that a command did not run.
+              if (intent.options?.conversationCommands?.length && !write.commandsNotSubmitted) {
+                reason = 'missing-command-receipts'
+                throw new SessionWriteUnconfirmedError()
+              }
+              if (!authority && sessionWriteHasBase(intent)) {
+                reason = 'session-missing'
+                throw new SessionWriteUnconfirmedError()
+              }
+              let candidate: PersistedChatSession | undefined
+              if (intent.kind === 'fields') {
+                if (
+                  authority &&
+                  (authority.runtimeTranscriptOwner === 'main' ||
+                    Object.keys(intent.changes).every(
+                      (field) => field === 'title' || field === 'pinned'
+                    ))
+                ) {
+                  candidate = structuredClone(authority)
+                  for (const [field, change] of Object.entries(intent.changes)) {
+                    const key = field as SessionConflictRebaseField
+                    if (
+                      !sessionPreferenceValuesEqual(key, authority[key], change.after) &&
+                      !sessionPreferenceValuesEqual(key, authority[key], change.before)
+                    ) {
+                      candidate = undefined
+                      break
+                    }
+                    Object.assign(candidate, { [key]: structuredClone(change.after) })
                   }
-                  Object.assign(candidate, { [key]: structuredClone(change.after) })
+                }
+              } else {
+                candidate =
+                  authority && intent.base
+                    ? rebaseSessionAfterRevisionConflict(intent.base, intent.session, authority)
+                    : authority
+                      ? undefined
+                      : intent.session
+                if (authority?.runtimeTranscriptOwner === 'main' && intent.base) {
+                  candidate = structuredClone(authority)
+                  for (const key of sessionIntentFields(intent)) {
+                    if (
+                      !sessionFieldValuesEqual(key, authority[key], intent.session[key]) &&
+                      !sessionFieldValuesEqual(key, authority[key], intent.base[key])
+                    ) {
+                      candidate = undefined
+                      break
+                    }
+                    Object.assign(candidate, { [key]: structuredClone(intent.session[key]) })
+                  }
                 }
               }
-            } else {
-              candidate =
-                authority && intent.base
-                  ? rebaseSessionAfterRevisionConflict(intent.base, intent.session, authority)
-                  : authority
-                    ? undefined
-                    : intent.session
-              if (authority?.runtimeTranscriptOwner === 'main' && intent.base) {
-                candidate = structuredClone(authority)
-                for (const key of sessionIntentFields(intent)) {
-                  if (
-                    !sessionFieldValuesEqual(key, authority[key], intent.session[key]) &&
-                    !sessionFieldValuesEqual(key, authority[key], intent.base[key])
-                  ) {
-                    candidate = undefined
-                    break
-                  }
-                  Object.assign(candidate, { [key]: structuredClone(intent.session[key]) })
-                }
-              }
-            }
-            if (!candidate)
-              throw new SessionRevisionConflictError(
-                sessionWriteBaseRevision(intent),
-                authority ? sessionRevision(authority) : 0
-              )
-            const source = useSessionStore
-              .getState()
-              .sessions.find(
-                (session) =>
-                  session.id === intent.session.id && session.projectId === intent.session.projectId
-              )
-            const durable = await liveSessionPersistence.saveSession(candidate, {
-              ...intent.options,
-              expectedRevision: authority ? sessionRevision(authority) : 0
-            })
-            if (source)
-              useSessionStore.getState().applyDurableSessionProjection({
-                source,
-                session: durable,
-                mode: 'replace-persisted-if-current'
+              if (!candidate)
+                throw new SessionRevisionConflictError(
+                  sessionWriteBaseRevision(intent),
+                  authority ? sessionRevision(authority) : 0
+                )
+              const source = useSessionStore
+                .getState()
+                .sessions.find(
+                  (session) =>
+                    session.id === intent.session.id &&
+                    session.projectId === intent.session.projectId
+                )
+              const durable = await liveSessionPersistence.saveSession(candidate, {
+                ...intent.options,
+                expectedRevision: authority ? sessionRevision(authority) : 0
               })
-          } catch (error) {
-            reportSessionWriteRecovery(
-              { ...write, error },
-              {
-                event: 'retry-failed',
-                ...(reason ? { reason } : {}),
-                ...(actualRevision !== undefined ? { actualRevision } : {})
-              }
-            )
-            liveSessionPersistence.recovery.fail(target, error, write)
-            reportPersistenceError(
-              error,
-              'session-save',
-              write.intent
-                ? { sessionId: write.intent.session.id, projectId: write.intent.session.projectId }
-                : {}
-            )
+              if (source)
+                useSessionStore.getState().applyDurableSessionProjection({
+                  source,
+                  session: durable,
+                  mode: 'replace-persisted-if-current'
+                })
+            } catch (error) {
+              reportSessionWriteRecovery(
+                { ...write, error },
+                {
+                  event: 'retry-failed',
+                  ...(reason ? { reason } : {}),
+                  ...(actualRevision !== undefined ? { actualRevision } : {})
+                }
+              )
+              liveSessionPersistence.recovery.fail(target, error, write)
+              reportPersistenceError(
+                error,
+                'session-save',
+                write.intent
+                  ? {
+                      sessionId: write.intent.session.id,
+                      projectId: write.intent.session.projectId
+                    }
+                  : {}
+              )
+            }
           }
+          presentOutstandingWriteFailures()
         }
-        presentOutstandingWriteFailures()
-      })()
-        .catch(reportPersistenceError)
-        .finally(() => {
-          for (const { target } of retained) retryingTargets.current.delete(target)
-          setIsRetryingWrites(false)
-        })
-    }
-    const terminalFailures = [...terminalWriteFailures.current.values()]
-    if (terminalFailures.some((event) => event.terminalCommitFailure === 'storage')) {
-      void (async () => {
-        for (const event of terminalFailures) {
-          if (
-            event.terminalCommitFailure !== 'storage' ||
-            !event.terminalScope ||
-            !event.sessionId ||
-            !event.promptMessageId
+        const terminalFailures = [...terminalWriteFailures.current.values()].filter((event) =>
+          requestedTargets.has(`session:${event.sessionId}`)
+        )
+        if (terminalFailures.some((event) => event.terminalCommitFailure === 'storage')) {
+          for (const event of terminalFailures) {
+            if (
+              event.terminalCommitFailure !== 'storage' ||
+              !event.terminalScope ||
+              !event.sessionId ||
+              !event.promptMessageId
+            )
+              continue
+            try {
+              await window.api.sessions.retryRuntimeTerminalCommit({
+                projectId: event.terminalScope.projectId,
+                sessionId: event.sessionId,
+                promptMessageId: event.promptMessageId,
+                executionId: event.terminalScope.executionId
+              })
+            } catch (error) {
+              reportPersistenceError(error)
+            }
+          }
+          await refreshTerminalWriteFailures()
+        }
+        if (
+          [...revisionConflictTargets.current].some(
+            (target) => requestedTargets.has(target) && !liveSessionPersistence.recovery.has(target)
           )
-            continue
-          try {
-            await window.api.sessions.retryRuntimeTerminalCommit({
-              projectId: event.terminalScope.projectId,
-              sessionId: event.sessionId,
-              promptMessageId: event.promptMessageId,
-              executionId: event.terminalScope.executionId
-            })
-          } catch (error) {
-            reportPersistenceError(error)
-          }
+        ) {
+          retryLoad()
+          return
         }
-        await refreshTerminalWriteFailures()
-      })().catch(reportPersistenceError)
-    }
-    if (
-      [...revisionConflictTargets.current].some(
-        (target) => !liveSessionPersistence.recovery.has(target)
-      )
-    ) {
-      retryLoad()
-      return
-    }
-    const saver = saverRef.current
-    if (!saver || failedWriteTargets.current.size === 0) return
+        const saver = saverRef.current
+        if (!saver || failedWriteTargets.current.size === 0) return
 
-    const state = useSessionStore.getState()
-    pruneRemovedSessionWriteTargets(
-      failedWriteTargets.current,
-      state.sessions,
-      failedConflictRebaseFields.current,
-      revisionConflictTargets.current,
-      unresolvedSessionRevisionConflictTargets,
-      sizeLimitTargets.current
-    )
-    setPersistenceBlockedSessionIds(
-      [...sizeLimitTargets.current]
-        .filter((target) => target.startsWith('session:'))
-        .map((target) => target.slice('session:'.length))
-    )
-    if (failedWriteTargets.current.size === 0) {
-      presentOutstandingWriteFailures()
-      return
-    }
+        const state = useSessionStore.getState()
+        pruneRemovedSessionWriteTargets(
+          failedWriteTargets.current,
+          state.sessions,
+          failedConflictRebaseFields.current,
+          revisionConflictTargets.current,
+          unresolvedSessionRevisionConflictTargets,
+          sizeLimitTargets.current
+        )
+        setPersistenceBlockedSessionIds(
+          [...sizeLimitTargets.current]
+            .filter((target) => target.startsWith('session:'))
+            .map((target) => target.slice('session:'.length))
+        )
+        if (failedWriteTargets.current.size === 0) {
+          presentOutstandingWriteFailures()
+          return
+        }
 
-    const forceTargets = new Set(
-      [...failedWriteTargets.current].filter(
-        (target) =>
-          !sizeLimitTargets.current.has(target) &&
-          !liveSessionPersistence.recovery.get(target)?.reviewRequired
-      )
-    )
-    if (forceTargets.size === 0) return
-    void saver(state, {
-      forceTargets,
-      conflictRebaseFieldsByTarget: new Map(failedConflictRebaseFields.current)
-    }).catch(reportPersistenceError)
-  }, [
-    presentOutstandingWriteFailures,
-    refreshTerminalWriteFailures,
-    retryLoad,
-    rollbackRecoveredPrompt
-  ])
+        const forceTargets = new Set(
+          [...failedWriteTargets.current].filter(
+            (target) =>
+              requestedTargets.has(target) &&
+              !sizeLimitTargets.current.has(target) &&
+              !liveSessionPersistence.recovery.get(target)?.reviewRequired
+          )
+        )
+        if (forceTargets.size === 0) return
+        await saver(state, {
+          forceTargets,
+          conflictRebaseFieldsByTarget: new Map(failedConflictRebaseFields.current)
+        })
+      } catch (error) {
+        reportPersistenceError(error)
+      } finally {
+        for (const target of requestedTargets) retryingTargets.current.delete(target)
+        setRetryingWriteTargets(new Set(retryingTargets.current))
+      }
+    },
+    [
+      presentOutstandingWriteFailures,
+      refreshTerminalWriteFailures,
+      retryLoad,
+      rollbackRecoveredPrompt
+    ]
+  )
 
   const discardWrite = useCallback(
     async (target: string): Promise<void> => {
@@ -4793,8 +4841,10 @@ const useSessionPersistence = (
   }, [loadAttempt, presentOutstandingWriteFailures, recoveryLoadEpoch])
 
   // A retained edit and a failed terminal commit can share a target. Keep the edit's
-  // recovery controls while exposing the executions owned by global Retry.
-  const writeIssues = new Map(retainedWriteIssues.map((issue) => [issue.target, issue]))
+  // recovery controls while exposing all affected executions for that Session.
+  const writeIssues = new Map(
+    [...untrackedWriteIssues, ...retainedWriteIssues].map((issue) => [issue.target, issue])
+  )
   for (const issue of terminalWriteIssues) {
     const existing = writeIssues.get(issue.target)
     writeIssues.set(
@@ -4820,8 +4870,10 @@ const useSessionPersistence = (
     writeError,
     writeErrorRetryable,
     isCheckingWrites: retainedWriteIssues.some(({ state }) => state === 'checking'),
-    isRetryingWrites,
-    writeIssues: [...writeIssues.values()],
+    isRetryingWrites: retryingWriteTargets.size > 0,
+    writeIssues: [...writeIssues.values()].map((issue) =>
+      retryingWriteTargets.has(issue.target) ? { ...issue, retrying: true } : issue
+    ),
     persistenceBlockedSessionIds: [
       ...new Set([
         ...persistenceBlockedSessionIds,
