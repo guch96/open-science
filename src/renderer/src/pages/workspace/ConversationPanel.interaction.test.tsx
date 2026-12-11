@@ -746,6 +746,7 @@ const createPanelDefaults = (): PanelProps => ({
   conversation: {
     runtimeInteractionInFlight: false,
     optimisticMessage: undefined,
+    sendStorageSlow: false,
     planProjectionRecoveryError: false,
     availability: {
       submit: false,
@@ -9258,6 +9259,7 @@ describe('ConversationPanel fix loop lock', () => {
     // Other operations, such as a memory change, also hold the preparation lock.
     renderPanel({ view })
     expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+    expect(container.textContent).not.toContain('Checking conversation storage…')
 
     renderPanel({
       view,
@@ -9271,9 +9273,13 @@ describe('ConversationPanel fix loop lock', () => {
           createdAt: 0,
           updatedAt: 0
         },
+        sendStorageSlow: true,
         actions: { cancel }
       }
     })
+    expect(
+      [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent)
+    ).toContain('Checking conversation storage…')
     const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
     expect(stop).not.toBeNull()
     act(() => stop!.click())

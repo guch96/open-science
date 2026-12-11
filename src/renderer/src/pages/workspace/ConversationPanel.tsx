@@ -2349,6 +2349,11 @@ const ConversationPanel = ({
                       : undefined
                   }
                 />
+                {conversation.sendStorageSlow && !persistenceBlocked && (
+                  <p role="status" className="mb-2 text-sm text-muted-foreground">
+                    {t('Checking conversation storage…')}
+                  </p>
+                )}
                 {conversation.planProjectionRecoveryError && activeSession ? (
                   <UnavailablePlanNotice
                     key={`${activeSession.id}:${String(activeSession.runtimeContext?.revision)}`}
