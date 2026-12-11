@@ -746,6 +746,7 @@ const createPanelDefaults = (): PanelProps => ({
   conversation: {
     runtimeInteractionInFlight: false,
     optimisticMessage: undefined,
+    sendStorageSlow: false,
     planProjectionRecoveryError: false,
     availability: {
       submit: false,
@@ -1071,7 +1072,7 @@ describe('ConversationPanel header spacing', () => {
   it.each(['connection', 'conflict'] as const)(
     'keeps a %s write explanation and recovery entry local after the global warning closes',
     (kind) => {
-      const reviewPersistence = vi.fn()
+      const retryPersistence = vi.fn()
       renderPanel({
         view: {
           persistenceBlocked: true,
@@ -1084,7 +1085,7 @@ describe('ConversationPanel header spacing', () => {
             reviewRequired: true
           }
         },
-        sessionTools: { reviewPersistence }
+        sessionTools: { retryPersistence }
       })
 
       expect(container.textContent).not.toContain('256 MiB')
@@ -1095,11 +1096,11 @@ describe('ConversationPanel header spacing', () => {
           : 'This conversation changed in another window. Local changes are retained.'
       )
       const review = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Review recovery options'
+        (button) => button.textContent === 'Retry'
       )
       expect(review).toBeDefined()
       act(() => review!.click())
-      expect(reviewPersistence).toHaveBeenCalledOnce()
+      expect(retryPersistence).toHaveBeenCalledExactlyOnceWith('session:session-1')
     }
   )
 
@@ -9258,6 +9259,7 @@ describe('ConversationPanel fix loop lock', () => {
     // Other operations, such as a memory change, also hold the preparation lock.
     renderPanel({ view })
     expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+    expect(container.textContent).not.toContain('Checking conversation storage…')
 
     renderPanel({
       view,
@@ -9271,9 +9273,13 @@ describe('ConversationPanel fix loop lock', () => {
           createdAt: 0,
           updatedAt: 0
         },
+        sendStorageSlow: true,
         actions: { cancel }
       }
     })
+    expect(
+      [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent)
+    ).toContain('Checking conversation storage…')
     const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
     expect(stop).not.toBeNull()
     act(() => stop!.click())
