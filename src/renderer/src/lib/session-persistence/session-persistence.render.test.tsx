@@ -1657,14 +1657,12 @@ describe('session persistence startup', () => {
     const healthy = Array.from({ length: 9 }, (_, i) => `session-${i + 2}`)
     await act(async () => {
       for (const sessionId of healthy) {
-        useSessionStore
-          .getState()
-          .appendUserMessage({
-            sessionId,
-            content: 'Durable Session',
-            cwd: '/workspace/project',
-            projectId: 'project-a'
-          })
+        useSessionStore.getState().appendUserMessage({
+          sessionId,
+          content: 'Durable Session',
+          cwd: '/workspace/project',
+          projectId: 'project-a'
+        })
       }
     })
     for (const sessionId of healthy)
@@ -1683,14 +1681,12 @@ describe('session persistence startup', () => {
     expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
     const beforeFollowUp = saveSession.mock.calls.length
     await act(async () =>
-      useSessionStore
-        .getState()
-        .appendUserMessage({
-          sessionId: 'session-1',
-          content: 'Follow-up after storage recovery',
-          cwd: '/workspace/project',
-          projectId: 'project-a'
-        })
+      useSessionStore.getState().appendUserMessage({
+        sessionId: 'session-1',
+        content: 'Follow-up after storage recovery',
+        cwd: '/workspace/project',
+        projectId: 'project-a'
+      })
     )
     await expect(flushSessionPersistence('session:session-1')).resolves.toBeUndefined()
     expect(saveSession.mock.calls.length).toBe(beforeFollowUp + 1)
