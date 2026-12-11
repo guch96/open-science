@@ -1876,9 +1876,15 @@ describe('session persistence startup', () => {
       )
       expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
       await expect(flushSessionPersistence()).rejects.toThrow()
+      const pendingSend = flushSessionPersistence(
+        `session:${original.id}`,
+        new AbortController().signal
+      )
+      const settled = Promise.allSettled([pendingSend])
       await act(async () =>
         resolveRead({ ...original, title: 'Saved but reply lost', revision: 2 })
       )
+      expect((await settled)[0].status).toBe('fulfilled')
       expect(container.querySelector('div')?.dataset.checking).toBe('false')
       expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
       await expect(flushSessionPersistence()).resolves.toBeUndefined()

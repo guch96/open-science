@@ -88,12 +88,14 @@ export class SessionWriteUnconfirmedError extends Error {
   }
 }
 
+const SEND_CONFIRMATION_TIMEOUT_MS = 30_000
+
 /** Retains failed user intent across hydration; no automatic write is performed by reconciliation. */
 export class SessionWriteRecovery {
   private readonly writes = new Map<string, RetainedWrite>()
   private readonly attempts = new Map<string, number>()
   private readonly pending = new Map<Promise<unknown>, string>()
-  private readonly listeners = new Set<() => void>()
+  private readonly listeners = new Set<(confirmed?: RetainedSessionWrite) => void>()
   private version = 0
   private snapshot: readonly SessionWriteIssue[] = []
 
@@ -139,7 +141,7 @@ export class SessionWriteRecovery {
     }
   }
 
-  private publish(): void {
+  private publish(confirmed?: RetainedSessionWrite): void {
     this.snapshot = [...this.writes.values()].map((write) => ({
       target: write.target,
       ...(write.intent
@@ -160,7 +162,7 @@ export class SessionWriteRecovery {
             ? 'connection'
             : 'storage'
     }))
-    for (const listener of this.listeners) listener()
+    for (const listener of this.listeners) listener(confirmed)
   }
 
   has(target: string): boolean {
@@ -358,6 +360,29 @@ export class SessionWriteRecovery {
     })
   }
 
+  // A send waiting behind this write may continue only when this exact intent was confirmed.
+  // Discard, deletion and a later edit also change the snapshot, but do not authorize the send.
+  waitForConfirmation(write: RetainedSessionWrite, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const abort = (): void => finish(false)
+      const changed = (confirmed?: RetainedSessionWrite): void => {
+        if (this.get(write.target) !== write) finish(confirmed === write)
+      }
+      const finish = (confirmed: boolean): void => {
+        clearTimeout(timer)
+        this.listeners.delete(changed)
+        signal.removeEventListener('abort', abort)
+        if (confirmed) resolve()
+        else reject(signal.reason ?? new SessionWriteUnconfirmedError())
+      }
+      const timer = setTimeout(abort, SEND_CONFIRMATION_TIMEOUT_MS)
+      this.listeners.add(changed)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      else changed()
+    })
+  }
+
   async reconcile(
     load: (intent: SessionWriteIntent) => Promise<PersistedChatSession | undefined>,
     manifest: SaveSessionManifestRequest,
@@ -440,7 +465,7 @@ export class SessionWriteRecovery {
     const write = this.writes.get(target)
     if (write && this.writes.delete(target)) {
       this.report(write, 'resolved', details)
-      this.publish()
+      this.publish(write)
     }
   }
 

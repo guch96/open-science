@@ -350,7 +350,7 @@ type OrderedSessionPersistence = Pick<SessionPersistenceApi, 'saveSession' | 'sa
   clearWriteFailures: () => void
   pruneDeferredConversationCommands: (sessions: readonly Pick<ChatSession, 'id'>[]) => void
   hasDeferredConversationCommands: (target: string) => boolean
-  flush: (target?: string) => Promise<void>
+  flush: (target?: string, pendingSend?: AbortSignal) => Promise<void>
 }
 
 export class SessionPersistenceDeferredError extends Error {
@@ -1784,13 +1784,18 @@ const createOrderedSessionPersistence = (
           request.lastSessionId ? `session:${request.lastSessionId}` : undefined
         )
       ),
-    flush: async (target?: string) => {
+    flush: async (target, pendingSend) => {
       activeFlushes.set(target, (activeFlushes.get(target) ?? 0) + 1)
       try {
         releasePendingLatestCadence(target)
         do {
           await Promise.all(target ? [writeTails.get(target)] : [...writeTails.values()])
           await recovery.whenIdle(target)
+          if (target && pendingSend) {
+            const write = recovery.get(target)
+            if (write?.state === 'checking') await recovery.waitForConfirmation(write, pendingSend)
+            pendingSend.throwIfAborted()
+          }
         } while (target ? writeTails.has(target) : writeTails.size > 0)
         const failure = target
           ? failedWritesByTarget.has(target)
@@ -2003,13 +2008,16 @@ const retryDeferredSessionPersistence = async (target: string): Promise<void> =>
   await saveSessionInOrder(toPersistedSession(session))
 }
 
-const flushSessionPersistence = async (target?: string): Promise<void> => {
+const flushSessionPersistence = async (
+  target?: string,
+  pendingSend?: AbortSignal
+): Promise<void> => {
   try {
-    await liveSessionPersistence.flush(target)
+    await liveSessionPersistence.flush(target, pendingSend)
   } catch (error) {
     if (!target || !isSessionPersistenceDeferredError(error) || error.target !== target) throw error
     await retryDeferredSessionPersistence(target)
-    await liveSessionPersistence.flush(target)
+    await liveSessionPersistence.flush(target, pendingSend)
   }
   if (
     target
