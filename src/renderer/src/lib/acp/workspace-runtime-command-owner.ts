@@ -180,7 +180,7 @@ type WorkspaceCommandLifecycle = {
   isCurrent?: () => boolean
   awaitPendingPreparation?: boolean
   awaitPromptAdmission?: boolean
-  flushPersistence?: (target?: string) => Promise<void>
+  flushPersistence?: typeof flushSessionPersistence
   onSendPreparationStateChange?: (sessionId: string, inFlight: boolean) => void
   drainRuntimeEvents?: (sessionId?: string) => Promise<void>
   onSessionBound?: (pendingSessionId: string, sessionId: string) => void
@@ -1612,7 +1612,10 @@ const performSendWorkspaceMessage = async (
     // An unresolved earlier save must not append another unsent user Message on every retry.
     // Stable application-owned messages already have identity-based retry handling below.
     if (!stableMessageId || input.retryStorageTimeout) {
-      const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
+      const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(
+        `session:${sessionId}`,
+        attempt.stopStorage.signal
+      )
       try {
         await observeInteractiveSendStorage('flush-before-send', flush, attempt)
       } catch (error) {
