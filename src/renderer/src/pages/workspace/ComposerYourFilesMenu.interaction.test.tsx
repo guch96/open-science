@@ -23,6 +23,10 @@ const subState = vi.hoisted(() => ({
 // Radix DropdownMenu calls pointer-capture APIs that jsdom does not implement.
 // Replace with a flat render so the submenu content is always visible in the DOM.
 vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenuLabel: ({ children }: PropsWithChildren): React.JSX.Element => (
+    <span>{children}</span>
+  ),
+  DropdownMenuSeparator: (): React.JSX.Element => <hr />,
   DropdownMenu: ({ children }: PropsWithChildren): React.JSX.Element => <div>{children}</div>,
   DropdownMenuTrigger: ({ children }: PropsWithChildren): React.JSX.Element => <>{children}</>,
   DropdownMenuContent: ({ children }: PropsWithChildren): React.JSX.Element => (
@@ -32,7 +36,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
     children,
     onOpenChange
   }: PropsWithChildren<{ onOpenChange?: (open: boolean) => void }>): React.JSX.Element => {
-    subState.onOpenChange = onOpenChange
+    if (onOpenChange) subState.onOpenChange = onOpenChange
     return <div>{children}</div>
   },
   DropdownMenuSubTrigger: ({
@@ -158,19 +162,14 @@ describe('ComposerYourFilesMenu', () => {
     expect(container.querySelector('[data-testid="composer-your-files-trigger"]')).not.toBeNull()
     const rootRow = container.querySelector('[data-testid="your-files-root-root-1"]')
     expect(rootRow?.textContent).toContain('data')
-    expect(rootRow?.textContent).toContain('ro')
+    expect(rootRow?.textContent).toContain('Read-only')
   })
 
   it('keeps hidden row actions visible to keyboard and no-hover users', async () => {
     renderMenu()
 
-    const removeButton = container.querySelector('[data-testid="your-files-remove-root-1"]')
-    expect(removeButton?.classList).not.toContain('opacity-0')
-    expect(removeButton?.classList).toContain('[@media(hover:hover)]:opacity-0')
-    expect(removeButton?.classList).toContain('[@media(hover:hover)]:focus-visible:opacity-100')
-    expect(removeButton?.classList).toContain('focus-visible:ring-[3px]')
-    expect(removeButton?.classList).toContain('[@media(pointer:coarse)]:size-11')
-    expect(removeButton?.parentElement?.classList).toContain('[@media(pointer:coarse)]:h-11')
+    const manage = container.querySelector('[data-testid="your-files-manage-root-1"]')
+    expect(manage?.classList).toContain('[@media(pointer:coarse)]:size-11')
 
     await click(container.querySelector('[data-testid="your-files-root-toggle-root-1"]'))
     await flush()
@@ -273,17 +272,17 @@ describe('ComposerYourFilesMenu', () => {
     )
   })
 
-  it('removes access via the store from the hover × action', async () => {
+  it('revokes from the shared permissions menu without expanding the folder', async () => {
     renderMenu()
 
-    const removeButton = container.querySelector('[data-testid="your-files-remove-root-1"]')
-    expect(removeButton?.className).toContain('focus-visible:opacity-100')
-    expect(removeButton?.className).toContain('[@media(hover:none)]:opacity-100')
-    expect(removeButton?.className).toContain('motion-reduce:transition-none')
+    const removeButton = container.querySelector('[data-testid="granted-root-remove-root-1"]')
+    expect(removeButton?.textContent).toContain('Revoke access')
     await click(removeButton)
     await flush()
 
     expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(listDir).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Removed shared access to data.')
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
   })
 
@@ -293,11 +292,11 @@ describe('ComposerYourFilesMenu', () => {
       .mockResolvedValueOnce([])
     renderMenu()
 
-    await click(container.querySelector('[data-testid="your-files-remove-root-1"]'))
+    await click(container.querySelector('[data-testid="granted-root-remove-root-1"]'))
     await flush()
 
     const alert = container.querySelector<HTMLElement>('[role="alert"]')
-    const retry = [...(alert?.querySelectorAll('button') ?? [])].find(
+    const retry = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Retry'
     )
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).not.toBeNull()
