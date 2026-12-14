@@ -296,6 +296,67 @@ report = Path(${JSON.stringify(report)})
 denied(lambda: report.read_bytes())
 denied(lambda: report.open('ab').close())`
       expect(await cell(b, 'before-regrant', oldAccess)).toBe(bPid)
+      const rscript = process.env.OPEN_SCIENCE_TEST_R
+      if (rscript) {
+        const rId = await page.evaluate(
+          async (path) => {
+            await window.api.runtime.registerInterpreter('r', path)
+            const runtime = (await window.api.runtime.listEnvironments()).r.find(
+              (entry) => entry.interpreterPath === path || entry.envId === path
+            )
+            if (!runtime) throw new Error('Missing registered R runtime')
+            await window.api.runtime.setEnvironmentEnabled('r', runtime.envId, true)
+            return runtime.envId
+          },
+          await realpath(rscript)
+        )
+        await sendPrompt(
+          page,
+          `Prepare R.\n${kernelRecoveryRequest}${JSON.stringify({ language: 'r', runtimeId: rId })}`,
+          'Windows Notebook prepared.',
+          180_000
+        )
+        const code = `x <- ${JSON.stringify(csv)}
+y <- ${JSON.stringify(report)}
+for (mode in c('rb', 'ab')) {
+  opened <- suppressWarnings(try(file(x, open=mode), silent=TRUE))
+  stopifnot(inherits(opened, 'try-error'))
+}
+stopifnot(identical(readLines(y, warn=FALSE), 'original'))
+cat(Sys.getpid(), file=y)`
+        await sendPrompt(
+          page,
+          `New R environment.\n${kernelRecoveryRequest}${JSON.stringify({ language: 'r', stage: 'new-r', protected: true, code })}`,
+          'Windows Notebook new-r:',
+          270_000
+        )
+        const rPid = Number(await readFile(report, 'utf8'))
+        expect(rPid).toBeGreaterThan(0)
+        expect([aPid, bPid]).not.toContain(rPid)
+        const runs = await app.readNotebookFixtureRuns(projectId, b)
+        expect(runs.find((run) => run.cellId === 'new-r')).toMatchObject({
+          runtimeId: rId,
+          status: 'completed'
+        })
+        expect(await cell(b, 'after-r', oldAccess)).toBe(bPid)
+        await info.attach('same-session-r', {
+          body: JSON.stringify({ rPid, bPid }),
+          contentType: 'application/json'
+        })
+        await writeFile(report, 'original')
+      }
+      // Check A before C can take the fourth data slot and evict the oldest idle interpreter.
+      const returnToA = async (): Promise<void> => {
+        await page.locator(`[data-session-id="${a}"] [data-slot="session-open-button"]`).click()
+        await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+          'data-session-id',
+          a
+        )
+      }
+      await returnToA()
+      expect(await cell(a, 'reopen', `assert counter == 42\nwriter.close()\n${oldAccess}`)).toBe(
+        aPid
+      )
       const c = await fresh('C')
       const cPid = await cell(
         c,
@@ -310,20 +371,7 @@ report.write_text('from C')`
       )
       expect(await readFile(report, 'utf8')).toBe('from C')
       expect(new Set([aPid, bPid, cPid]).size).toBe(3)
-      await page.locator(`[data-session-id="${a}"] [data-slot="session-open-button"]`).click()
-      await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
-        'data-session-id',
-        a
-      )
-      expect(
-        await cell(
-          a,
-          'reopen',
-          `assert counter == 42
-writer.close()
-${oldAccess}`
-        )
-      ).toBe(aPid)
+      await returnToA()
       expect(await readFile(csv, 'utf8')).toBe('AB')
       expect((await readdir(folder)).sort()).toEqual(['replacement.tmp', 'target.csv', '结果.csv'])
       expect(await readFile(witness, 'utf8')).toBe('outside')
