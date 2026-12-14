@@ -203,7 +203,11 @@ describe('Notebook folder access recovery', () => {
       await open({ ...record, kernelKind })
       await click('[role="radio"][value="rw"]')
       await click('[data-testid="grant-access-grant"]')
-      expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'rw' })
+      expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+        path: folder,
+        access: 'rw',
+        expected: { id: 'fixture-root', path: folder, access: 'ro' }
+      })
       expect(document.body.textContent).toContain('This Notebook may still have read-only access')
       expect(document.body.textContent).not.toContain('Run the command again')
       expect(execute).not.toHaveBeenCalled()
