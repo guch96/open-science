@@ -171,7 +171,32 @@ describe('Notebook folder access recovery', () => {
     expect(
       document.body.querySelector('[role="radio"][data-state="checked"]')?.getAttribute('value')
     ).toBe('rw')
+    await click('[data-testid="grant-access-grant"]')
+    expect(document.body.textContent).toContain(
+      'Check the Notebook environment, system permissions and file path'
+    )
+    expect(grantRoot).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+    await act(async () => {
+      useGrantedFoldersStore.setState({ roots: [] })
+    })
+    expect(document.body.textContent).toContain('Grant folder access')
+    expect(document.body.textContent).not.toContain('already allows reading and writing')
   })
+
+  it.each(['python', 'r', 'repl'] as const)(
+    'explains the possible access difference after upgrading a persistent %s process',
+    async (kernelKind) => {
+      roots = [{ id: 'fixture-root', path: folder, name: 'config', access: 'ro' }]
+      await open({ ...record, kernelKind })
+      await click('[role="radio"][value="rw"]')
+      await click('[data-testid="grant-access-grant"]')
+      expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'rw' })
+      expect(document.body.textContent).toContain('This Notebook may still have read-only access')
+      expect(document.body.textContent).not.toContain('Run the command again')
+      expect(execute).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['ENOENT: no such file', 'EACCES: permission denied'])(
     'does not climb from unresolved paths: %s',

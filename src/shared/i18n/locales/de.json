@@ -7355,6 +7355,8 @@
     "Load earlier messages": "Frühere Nachrichten laden",
     "Return to current step": "Zum aktuellen Schritt zurückkehren",
     "File access failed. System permissions or Notebook protection may be responsible.": "Der Dateizugriff ist fehlgeschlagen. Die Ursache können Systemberechtigungen oder der Notebook-Schutz sein.",
+    "This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.": "Dieser Ordner hat bereits Lese- und Schreibzugriff. Prüfen Sie die Notebook-Umgebung, Systemberechtigungen und den Dateipfad.",
+    "Shared access now allows reading and writing. This Notebook may still have read-only access. Use a new Session or restart this Notebook after computation finishes.": "Der gemeinsame Zugriff erlaubt jetzt Lesen und Schreiben. Dieses Notebook hat möglicherweise noch nur Lesezugriff. Verwenden Sie eine neue Sitzung oder starten Sie dieses Notebook nach der Berechnung neu.",
     "Folder access was updated. Run the command again when you are ready.": "Der Ordnerzugriff wurde aktualisiert. Führen Sie den Befehl erneut aus, wenn Sie bereit sind.",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "Diese Ordnerberechtigung gilt sitzungsübergreifend, bis Sie sie unter Dateien widerrufen. Befehle werden nicht automatisch ausgeführt.",
     "Drop files to attach or import a .science package": "Dateien zum Anhängen oder ein .science-Paket zum Importieren ablegen",

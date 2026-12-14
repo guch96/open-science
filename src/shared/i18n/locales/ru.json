@@ -7672,6 +7672,8 @@
     "Load earlier messages": "Загрузить предыдущие сообщения",
     "Return to current step": "Вернуться к текущему шагу",
     "File access failed. System permissions or Notebook protection may be responsible.": "Не удалось получить доступ к файлу. Причиной могут быть системные разрешения или защита Notebook.",
+    "This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.": "Чтение и запись в этой папке уже разрешены. Проверьте среду Notebook, системные разрешения и путь к файлу.",
+    "Shared access now allows reading and writing. This Notebook may still have read-only access. Use a new Session or restart this Notebook after computation finishes.": "Общий доступ теперь разрешает чтение и запись. Этому Notebook всё ещё может быть доступно только чтение. Используйте новый сеанс или перезапустите этот Notebook после завершения вычислений.",
     "Folder access was updated. Run the command again when you are ready.": "Доступ к папке обновлён. Запустите команду повторно, когда будете готовы.",
     "This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.": "Это разрешение для папки действует во всех сессиях, пока вы не отзовёте его в разделе «Файлы». Команды не будут запускаться автоматически.",
     "Drop files to attach or import a .science package": "Перетащите файлы для прикрепления или пакет .science для импорта",
