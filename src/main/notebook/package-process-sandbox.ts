@@ -24,7 +24,6 @@ import {
 } from 'node:path'
 
 import type { PackageMirror } from '../../shared/mirror'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { validateCustomAllowedDomain } from '../../shared/notebook-network'
 import { defaultSpawn } from './environment-process'
 import {
@@ -48,7 +47,6 @@ type PackageProcessSandboxOptions = Readonly<{
   interpreter?: Readonly<{ command: string; condaPrefix?: string; library?: string }>
   platform?: NodeJS.Platform
   terminateTree?: typeof terminateProcessTree
-  getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
 }>
 
 const packageMirrorHosts = (mirror: PackageMirror | undefined): string[] => {
@@ -279,7 +277,6 @@ export const sandboxedPackageSpawn =
     const { processSandbox, request, runtimeRoot } = options
     const platform = options.platform ?? process.platform
     assertProcessTreeSupport(platform)
-    const grantedRoots = options.getGrantedLocalRoots ? await options.getGrantedLocalRoots() : []
     const projectedEnv = packageEnvironment(env ?? {}, platform)
     const externalR = request.language === 'r' && Boolean(options.interpreter?.library)
     // External R consent covers one library and the workload cache, never managed environments
@@ -307,9 +304,10 @@ export const sandboxedPackageSpawn =
       allowedNetworkHosts: packageMirrorHosts(options.mirror),
       signal: spawnOptions?.signal,
       superviseProcessTree: platform === 'win32',
+      // The sandbox owner adds the current GUI grants. Mixing in an earlier snapshot here
+      // would turn a revoked grant into a permanent installer requirement.
       filesystem: {
         readOnlyRoots: [
-          ...(platform === 'win32' ? [] : grantedRoots.map((root) => root.path)),
           ...(externalR ? [runtimeRoot] : []),
           ...absolutePath(dirname(command)),
           ...absolutePath(request.workspaceCwd),
@@ -321,9 +319,6 @@ export const sandboxedPackageSpawn =
             : [])
         ],
         readWriteRoots: [
-          ...(platform === 'win32'
-            ? []
-            : grantedRoots.filter((root) => root.access === 'rw').map((root) => root.path)),
           ...(externalR ? [] : [runtimeRoot]),
           ...absolutePath(
             options.interpreter?.library ??
@@ -332,33 +327,34 @@ export const sandboxedPackageSpawn =
           ),
           ...cacheWriteRoots
         ],
-        ...(platform === 'win32'
-          ? {
-              optionalReadOnlyRoots: grantedRoots
-                .filter((root) => root.access === 'ro')
-                .map((root) => root.path),
-              optionalReadWriteRoots: grantedRoots
-                .filter((root) => root.access === 'rw')
-                .map((root) => root.path)
-            }
-          : {}),
         deniedReadRoots: [],
         deniedWriteRoots: []
       }
     })
     let endExecution: (() => void) | undefined
+    let admission: ReturnType<NonNullable<typeof sandboxed.beginSpawn>> | undefined
+    let started = false
+    let spawnAttempted = false
     let ended = false
     let processesTerminated = false
     let spawnError: unknown
     try {
       spawnOptions?.signal?.throwIfAborted()
       endExecution = sandboxed.beginExecution?.()
+      admission = sandboxed.beginSpawn?.()
       const result = await defaultSpawn(
         sandboxed.executable,
         [...sandboxed.args],
         sandboxed.env,
-        onChild,
-        onBeforeSpawn,
+        (pid) => {
+          started = true
+          admission?.started()
+          onChild?.(pid)
+        },
+        () => {
+          onBeforeSpawn?.()
+          spawnAttempted = !spawnOptions?.signal?.aborted
+        },
         captureCondaJson ?? args.includes('--json'),
         cwd,
         spawnOptions,
@@ -383,7 +379,9 @@ export const sandboxedPackageSpawn =
       return { ...result, stderr: sandboxed.annotateStderr(result.stderr) }
     } catch (error) {
       spawnError = error
-      if (packageProcessTreeTerminated(error)) {
+      if (!spawnAttempted) {
+        processesTerminated = true
+      } else if (packageProcessTreeTerminated(error)) {
         processesTerminated = true
         if (sandboxed.confirmProcessTreeTermination) {
           await sandboxed.confirmProcessTreeTermination().catch(() => false)
@@ -447,12 +445,14 @@ export const sandboxedPackageSpawn =
       }
       throw error
     } finally {
+      if (!started) admission?.notStarted()
       if (!ended) endExecution?.()
       await Promise.resolve()
         .then(() =>
-          sandboxed.cleanup(ended ? 'exit' : 'spawn-failed', {
-            processesTerminated,
-            ...(sandboxed.confirmProcessTreeTermination
+          sandboxed.cleanup(ended && spawnAttempted ? 'exit' : 'spawn-failed', {
+            processesTerminated: !spawnAttempted || processesTerminated,
+            ...(!spawnAttempted ? { processState: 'never-started' as const } : {}),
+            ...(spawnAttempted && sandboxed.confirmProcessTreeTermination
               ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
               : {})
           })

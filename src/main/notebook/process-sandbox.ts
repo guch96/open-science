@@ -98,7 +98,14 @@ export type NotebookSandboxInvocation = Readonly<{
   signal?: AbortSignal
 }>
 
+export type NotebookFolderWriter = { sessionId: string; paths: string[] }
+export type PriorNotebookFolderWriter = NotebookFolderWriter & {
+  receiptId: string
+  proofToken?: string
+}
+
 export type NotebookSandboxedSpawn = Readonly<{
+  folderWrites?: NotebookFolderWriter
   memoryProbe?: import('@aipoch/notebook-network-sandbox').NotebookSandboxedProcess['memoryProbe']
   executable: string
   args: readonly string[]
@@ -114,6 +121,8 @@ export type NotebookSandboxedSpawn = Readonly<{
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<NotebookSandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
+  /** A persistent Shell must check its actual launch grants before accepting another command. */
+  folderPermissionsCurrent?: () => boolean
   beginExecution?: (request?: {
     commandText: string
     executionReference?: string
@@ -161,6 +170,7 @@ export type NotebookRuntimeAccessAdmission = Readonly<{
 }>
 
 export interface NotebookProcessSandbox {
+  recoverFolderWrites?(writers: PriorNotebookFolderWriter[]): Promise<void>
   folderAccessForKernel?(epoch: string): NotebookEnvironmentStatus['folderAccess']
   resolveWindowsRuntime?(request: {
     runtime: 'repl' | 'bash'

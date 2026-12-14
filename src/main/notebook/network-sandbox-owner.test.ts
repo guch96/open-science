@@ -57,6 +57,7 @@ const backend = vi.hoisted(() => ({
   installWindows: vi.fn().mockResolvedValue({ cancelled: false }),
   removeWindows: vi.fn().mockResolvedValue({ cancelled: false }),
   isWindowsProtectionConfigured: vi.fn().mockResolvedValue(true),
+  restrictWindowsFolderWrites: vi.fn(),
   preflightGrantedRoot: vi.fn().mockResolvedValue(undefined),
   getWindowsRuntimeAccess: vi.fn().mockResolvedValue({ authorized: true, registered: true }),
   setWindowsRuntimeAccess: vi.fn().mockResolvedValue({ cancelled: false }),
@@ -91,6 +92,7 @@ vi.mock('@aipoch/notebook-network-sandbox', async (importOriginal) => ({
     installWindows = backend.installWindows
     removeWindows = backend.removeWindows
     isWindowsProtectionConfigured = backend.isWindowsProtectionConfigured
+    restrictWindowsFolderWrites = backend.restrictWindowsFolderWrites
     preflightGrantedRoot = backend.preflightGrantedRoot
     getWindowsRuntimeAccess = backend.getWindowsRuntimeAccess
     setWindowsRuntimeAccess = backend.setWindowsRuntimeAccess
@@ -818,6 +820,45 @@ describe('NotebookNetworkSandboxOwner', () => {
     await owner.dispose()
   })
 
+  it('recovers only surviving writers of current read-only folders and retries only unconfirmed restrictions', async () => {
+    const path = 'D:\\data'
+    const root: GrantedLocalRoot = { id: 'x', name: 'x', path, access: 'ro' }
+    const writers = ['A', 'B'].map((sessionId) => ({
+      sessionId,
+      paths: [path],
+      receiptId: sessionId,
+      proofToken: `proof-${sessionId}`
+    }))
+    backend.restrictWindowsFolderWrites
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('unknown'))
+      .mockResolvedValue(true)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [root],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      await owner.recoverFolderWrites(writers)
+      expect(owner.writeRestriction(path)).toEqual({ unverifiedSessionIds: ['B'] })
+      root.access = 'rw'
+      await owner.recoverFolderWrites(writers)
+      expect(backend.restrictWindowsFolderWrites).toHaveBeenCalledTimes(2)
+      root.access = 'ro'
+      await owner.recoverFolderWrites(writers)
+      expect(backend.restrictWindowsFolderWrites).toHaveBeenCalledTimes(3)
+      expect(backend.restrictWindowsFolderWrites).toHaveBeenLastCalledWith('proof-B', path)
+      expect(owner.writeRestriction(path)).toEqual({ unverifiedSessionIds: [] })
+      await owner.recoverFolderWrites([])
+      expect(owner.writeRestriction(path)).toBeUndefined()
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('restricts only live writers and remembers the reduced access until exit', async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-live-folder-'))
     fixtureDirectories.push(fixtureRoot)
@@ -923,7 +964,9 @@ describe('NotebookNetworkSandboxOwner', () => {
     try {
       const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
       expect(filesystem.optionalReadWriteRoots).not.toContain('D:\\data')
+      expect(prepared.folderPermissionsCurrent?.()).toBe(true)
       revision++
+      expect(prepared.folderPermissionsCurrent?.()).toBe(false)
       expect(() => prepared.beginSpawn?.()).toThrow('Folder permissions changed')
     } finally {
       await prepared.cleanup('spawn-failed', {

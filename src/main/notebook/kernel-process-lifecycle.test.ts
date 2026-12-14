@@ -42,6 +42,28 @@ describe('KernelProcessLifecycleOwner', () => {
   let root: string | undefined
   const trackedChildren: ChildProcess[] = []
 
+  it('retains only unresolved prior writers for folder access recovery', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-folder-'))
+    const owner = new KernelProcessLifecycleOwner({ storageRoot: root })
+    const folderWrites = { sessionId: 'A', paths: [join(root, 'data')] }
+    const receipt = owner.recordSpawned(
+      owner.beginSpawn({
+        laneKey: 'lane',
+        processKey: 'repl',
+        kernelEpochId: 'epoch',
+        folderWrites
+      }),
+      { pid: 4242, posixBirthToken: 'fixture' }
+    )
+    expect(owner.previousFolderWriters()).toEqual([])
+    const restarted = new KernelProcessLifecycleOwner({ storageRoot: root })
+    expect(restarted.previousFolderWriters()).toEqual([
+      { ...folderWrites, receiptId: receipt.receiptId }
+    ])
+    owner.complete(receipt, true)
+    expect(restarted.previousFolderWriters()).toEqual([])
+  })
+
   afterEach(async () => {
     await Promise.all(trackedChildren.splice(0).map((child) => terminateProcessTree(child)))
     vi.restoreAllMocks()
