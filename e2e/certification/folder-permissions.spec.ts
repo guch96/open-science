@@ -7,6 +7,7 @@ import { createProjectDbClient } from '../../src/main/projects/prisma-client'
 import { KernelProcessLifecycleOwner } from '../../src/main/notebook/kernel-process-lifecycle.windows-posix'
 import { createRootNotebookLane, notebookLaneKey } from '../../src/main/notebook/lane-identity'
 import { test } from '../fixtures/electron-app'
+import { submitPromptViaUi } from '../fixtures/conversation'
 import { kernelRecoveryRequest } from '../fixtures/kernel-fence.mjs'
 import { createProject, sendPrompt } from './helpers'
 
@@ -103,6 +104,23 @@ test('deduplicates a Windows path alias and keeps help separate from revoke', as
   await expect(text).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(text).toBeHidden()
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    const bounds = (await help.boundingBox())!
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }]
+    })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect(text).toBeVisible()
+    expect(await roots(page)).toEqual(grants)
+    await page.keyboard.press('Escape')
+    await expect(text).toBeHidden()
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await cdp.detach()
+  }
   await help.click()
   await expect(text).toBeVisible()
   await page.screenshot({ path: info.outputPath('revoke-help.png') })
@@ -394,10 +412,39 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
   const restart = differences.getByRole('button', { name: 'Restart this Notebook…' })
   await restart.click()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await cell(
-    'after',
-    `assert p.read_text() == str(os.getpid())\nvalue += 1\np.write_text(f'{os.getpid()}:{value}')\nprint(value)`
+  // Let a real execution begin between opening the dialog and confirming the restart.
+  const release = join(path, 'start-cell')
+  const finish = join(path, 'finish-cell')
+  const code = `import time
+assert p.read_text() == str(os.getpid())
+p.write_text(f'{os.getpid()}:running')
+for _ in range(600):
+    if Path(${JSON.stringify(finish)}).exists():
+        break
+    time.sleep(0.1)
+else:
+    raise TimeoutError('Restart check timed out')
+value += 1
+p.write_text(f'{os.getpid()}:{value}')
+print(value)`
+  await submitPromptViaUi(
+    page,
+    `Release Notebook call: ${JSON.stringify(release)}\n${kernelRecoveryRequest}${JSON.stringify({ stage: 'after', code })}`
   )
+  await restart.click()
+  const confirm = page.getByRole('button', { name: 'Restart this Notebook', exact: true })
+  await expect(confirm).toBeVisible()
+  await writeFile(release, 'start')
+  try {
+    await expect.poll(() => readFile(csv, 'utf8'), { timeout: 30_000 }).toBe(`${pid}:running`)
+    await confirm.click()
+    await expect(page.getByText('The Notebook has changed or is no longer idle.')).toBeVisible()
+    await expect(differences).toContainText('You can restart after the calculation finishes.')
+    await page.screenshot({ path: info.outputPath('restart-blocked.png') })
+  } finally {
+    await writeFile(finish, 'continue')
+  }
+  await expect(page.getByText('Windows Notebook after:')).toBeVisible({ timeout: 90_000 })
   expect(await readFile(csv, 'utf8')).toBe(`${pid}:42`)
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await bind()
