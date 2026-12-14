@@ -1745,6 +1745,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
         {
           laneKey: this.laneKey,
           processKey: kind === 'repl' ? 'repl' : `${kind}:${env}`,
+          ...(sandboxed?.folderWrites ? { folderWrites: sandboxed.folderWrites } : {}),
           kernelEpochId
         },
         ownerToken,

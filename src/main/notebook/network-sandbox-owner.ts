@@ -55,6 +55,7 @@ import {
 import { isMigrationInProgress, withDataRootWrite } from '../storage/migration-state'
 import type {
   NotebookProcessSandbox,
+  PriorNotebookFolderWriter,
   NotebookRuntimeAccessAdmission,
   NotebookNetworkAccessDecisionRequest,
   NotebookNetworkAccessDecisionResult,
@@ -421,6 +422,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       roots: GrantedLocalRoot[]
       downgraded: Set<string>
       restricted: boolean
+      recovered?: boolean
       sessionId: string
       restrict?: (path: string) => Promise<boolean>
     }
@@ -433,6 +435,37 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       roots: entry.roots.map((root) => ({ ...root })),
       restricted: entry.restricted,
       kernelEpochId: epoch
+    }
+  }
+
+  async recoverFolderWrites(writers: PriorNotebookFolderWriter[]): Promise<void> {
+    const active = new Set(writers.map((writer) => writer.receiptId))
+    for (const [id, entry] of this.liveFolderAccess) {
+      if (entry.recovered && !active.has(id)) this.liveFolderAccess.delete(id)
+    }
+    if (!writers.length) return
+    for (const { receiptId, sessionId, paths, proofToken } of writers) {
+      if (this.liveFolderAccess.has(receiptId)) continue
+      this.liveFolderAccess.set(receiptId, {
+        sessionId,
+        roots: paths.map((path) => ({ path, id: path, name: '', access: 'rw' })),
+        recovered: true,
+        restricted: Boolean(proofToken),
+        downgraded: new Set(),
+        restrict: proofToken
+          ? (path) => this.getOrCreateSandbox().restrictWindowsFolderWrites(proofToken, path)
+          : undefined
+      })
+    }
+    const revision = this.options.grantedRootsRevision?.()
+    const roots = await this.options.getGrantedLocalRoots?.()
+    for (const root of roots ?? []) {
+      if (
+        this.options.grantedRootsRevision &&
+        (revision === undefined || revision !== this.options.grantedRootsRevision())
+      )
+        return
+      if (root.access === 'ro') await this.restrictFolderWrites(root.path, true)
     }
   }
 
@@ -450,9 +483,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
   }
 
-  async restrictFolderWrites(path: string): Promise<void> {
+  async restrictFolderWrites(path: string, recoveredOnly = false): Promise<void> {
     await Promise.all(
       Array.from(this.liveFolderAccess.values(), async (entry) => {
+        if (recoveredOnly && !entry.recovered) return
         const root = entry.roots.find(
           (candidate) =>
             candidate.access === 'rw' && sameLocalDirectory(candidate.path, path, this.platform)
@@ -1197,6 +1231,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             restrict: wrapped.restrictFolderWrites
           }
         : undefined
+    const writerPaths = access?.roots
+      .filter((root) => root.access === 'rw')
+      .map((root) => root.path)
     // The cleanup capability retains its original filesystem identity even after disposal
     // removes the capacity index. A late retry must never fall back to deleting by path alone.
     let cleanupPromise: Promise<NotebookSandboxCleanupResult> | undefined
@@ -1337,6 +1374,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       env: wrapped.env,
       ...(wrapped.memoryProbe ? { memoryProbe: wrapped.memoryProbe } : {}),
       ...(wrapped.processTreeProof ? { processTreeProof: wrapped.processTreeProof } : {}),
+      ...(writerPaths?.length
+        ? { folderWrites: { sessionId: invocation.sessionId, paths: writerPaths } }
+        : {}),
       ...(wrapped.confirmProcessTreeTermination
         ? { confirmProcessTreeTermination: wrapped.confirmProcessTreeTermination }
         : {}),

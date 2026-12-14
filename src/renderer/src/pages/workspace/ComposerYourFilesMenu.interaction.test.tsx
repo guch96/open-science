@@ -156,6 +156,23 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
 }
 
 describe('ComposerYourFilesMenu', () => {
+  it('keeps the warning on the affected folder until all old writers are restricted', () => {
+    useGrantedFoldersStore.setState({
+      roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+    })
+    renderMenu()
+    const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+    expect(row.textContent).toContain('Existing Notebooks may still create or modify files.')
+    expect(row.textContent).toContain('session-b')
+    act(() =>
+      useGrantedFoldersStore.setState({
+        roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: [] } }]
+      })
+    )
+    expect(row.textContent).not.toContain('Existing Notebooks may still create or modify files.')
+    expect(row.textContent).toContain('Files already open for writing')
+  })
+
   it('renders the trigger and granted roots with their access badges', () => {
     renderMenu()
 
