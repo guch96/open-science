@@ -65,6 +65,7 @@ type MenuProps = {
 export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Element {
   const { t } = useTranslation()
   const [help, setHelp] = useState<Action>()
+  const remaining = useRemainingAccess(root)
   const pending = actions.pending[root.id]
   const item = (
     action: Action,
@@ -140,9 +141,14 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
         {item(
           'ro',
           t('Read-only'),
-          t(
-            'New Notebooks can only read. Files already open for writing may still be written until closed.'
-          ),
+          [
+            t(
+              'New Notebooks can only read. Files already open for writing may still be written until closed.'
+            ),
+            remaining
+          ]
+            .filter(Boolean)
+            .join(' '),
           'granted-root-make-read-only'
         )}
         {item(
@@ -161,7 +167,8 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
             'Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.'
           ) +
             ' ' +
-            t('Running Notebooks may retain their previous access until they exit.'),
+            t('Running Notebooks may retain their previous access until they exit.') +
+            (remaining ? ` ${remaining}` : ''),
           'granted-root-remove'
         )}
       </TooltipProvider>
@@ -189,6 +196,16 @@ export function GrantedRootMenuRow({
           aria-checked={isSelected}
           className="gap-2"
           data-testid={`granted-root-${root.id}`}
+          onPointerLeave={(event) => {
+            const menuId = event.currentTarget.getAttribute('aria-controls')
+            if (
+              menuId &&
+              event.relatedTarget instanceof Node &&
+              document.getElementById(menuId)?.contains(event.relatedTarget)
+            ) {
+              event.preventDefault()
+            }
+          }}
           onClick={(event) => {
             if ((event.target as Element).closest('[data-manage-access]')) return
             event.preventDefault()

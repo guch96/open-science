@@ -55,8 +55,6 @@ const submit = async (page: Page): Promise<void> => {
   await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden()
 }
 
-// The Files menu is on the right of the window and its submenu opens to the left. Move
-// through the row towards the actual submenu before moving down to the desired action.
 const manageFiles = async (page: Page, id: string, path: string): Promise<void> => {
   const row = page.getByTestId(`granted-root-${id}`)
   await row.getByLabel(`Manage access for ${basename(path)}`).click()
@@ -65,12 +63,6 @@ const manageFiles = async (page: Page, id: string, path: string): Promise<void> 
     .filter({ has: page.getByTestId(`granted-root-remove-${id}`) })
     .last()
   await expect(menu).toBeVisible()
-  const origin = await row.boundingBox()
-  const destination = await menu.boundingBox()
-  if (!origin || !destination) throw new Error('Missing folder permission menu.')
-  await page.mouse.move(destination.x + destination.width / 2, origin.y + origin.height / 2, {
-    steps: 14
-  })
 }
 
 const dismissMenus = async (page: Page): Promise<void> => {
