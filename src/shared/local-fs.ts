@@ -180,8 +180,10 @@ export const describeLocalListingError = (
     return { summary: 'Enter an absolute path, starting at /.' }
   if (/invalid characters/i.test(message))
     return { summary: 'That path contains invalid characters.' }
-  // Unrecognized failure: keep the raw text rather than inventing a reason, minus the IPC wrapper.
   const unwrapped = message.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')
+  if (/^DesktopRuntime(?:Disconnected|WriteNotSubmitted)Error:/.test(unwrapped))
+    return { summary: 'Local service connection lost' }
+  // Unrecognized failure: keep the raw text rather than inventing a reason, minus the IPC wrapper.
   return { summary: unwrapped || 'Could not open that folder.' }
 }
 

@@ -480,6 +480,9 @@ type ElectronApp = {
 
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
+  interceptNextFolderRequest: (
+    fault: 'delay-upgrade' | 'lose-revoke-reply' | 'disconnect-listing'
+  ) => Promise<JSHandle<{ reached: boolean; release: () => void }>>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
   restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
@@ -1347,6 +1350,44 @@ class ElectronAppHarness implements ElectronApp {
       })
       await bridge.api.compute.bookmarksSet('ssh:a11y-fixture', ['/scratch/fixture/pinned'])
     })
+  }
+
+  async interceptNextFolderRequest(
+    fault: 'delay-upgrade' | 'lose-revoke-reply' | 'disconnect-listing'
+  ): Promise<JSHandle<{ reached: boolean; release: () => void }>> {
+    return this.runningApplication.evaluateHandle(({ ipcMain }, fault) => {
+      const channel = {
+        'delay-upgrade': 'local-fs:granted-roots:set-access',
+        'lose-revoke-reply': 'local-fs:granted-roots:remove',
+        'disconnect-listing': 'local-fs:list-dir'
+      }[fault]
+      const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<
+        string,
+        (...args: unknown[]) => Promise<unknown>
+      >
+      const original = handlers.get(channel)
+      if (!original) throw new Error(`Missing folder handler for ${channel}`)
+      const gate = Promise.withResolvers<void>()
+      const probe = { reached: false, release: () => gate.resolve() }
+      handlers.set(channel, async (...args) => {
+        handlers.set(channel, original)
+        if (fault === 'disconnect-listing') {
+          probe.reached = true
+          const error = new Error('Desktop runtime is disconnected.')
+          error.name = 'DesktopRuntimeWriteNotSubmittedError'
+          throw error
+        }
+        if (fault === 'delay-upgrade') {
+          probe.reached = true
+          await gate.promise
+          return original(...args)
+        }
+        await original(...args)
+        probe.reached = true
+        throw new Error('Fixture lost folder change acknowledgement')
+      })
+      return probe
+    }, fault)
   }
 
   async openAdditionalRenderer({ mouseAndTouch = false } = {}): Promise<Page> {

@@ -49,8 +49,7 @@ export const ComposerYourFilesMenu = ({
   const refresh = useGrantedFoldersStore((state) => state.refresh)
   const actions = useFolderAccessActions()
 
-  // Expansion and listing state are keyed by absolute directory path; both survive collapse so
-  // re-expanding a directory never re-reads it.
+  // Cache successful listings across collapse. Re-expanding a failed directory retries the read.
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [listings, setListings] = useState<Record<string, DirListing>>({})
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
@@ -84,7 +83,7 @@ export const ComposerYourFilesMenu = ({
   const toggleDir = (path: string): void => {
     const nextExpanded = !expandedDirs[path]
     setExpandedDirs((previous) => ({ ...previous, [path]: nextExpanded }))
-    if (nextExpanded && listings[path] === undefined) loadDir(path)
+    if (nextExpanded && (!listings[path] || listings[path].kind === 'error')) loadDir(path)
   }
 
   // Refresh on open to pick up changes made in another window. Closing the

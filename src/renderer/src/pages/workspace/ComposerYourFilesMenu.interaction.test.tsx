@@ -352,6 +352,26 @@ describe('ComposerYourFilesMenu', () => {
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
   })
 
+  it('retries a disconnected listing when the user expands the folder again', async () => {
+    listDir.mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'local-fs:list-dir': DesktopRuntimeWriteNotSubmittedError: Desktop runtime is disconnected."
+      )
+    )
+    renderMenu()
+    const toggle = container.querySelector('[data-testid="your-files-root-toggle-root-1"]')
+    await click(toggle)
+    await flush()
+    expect(container.textContent).toContain('Local service connection lost')
+    expect(container.textContent).not.toContain('DesktopRuntimeWriteNotSubmittedError')
+    await click(toggle)
+    await click(toggle)
+    await flush()
+    expect(container.textContent).toContain('study.csv')
+    expect(container.textContent).not.toContain('Local service connection lost')
+    expect(window.api.localFs.grantRoot).not.toHaveBeenCalled()
+  })
+
   it('shows a quiet inline note when listing a directory fails', async () => {
     listDir.mockRejectedValueOnce(new Error('EACCES: permission denied'))
     renderMenu()
