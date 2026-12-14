@@ -865,9 +865,24 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
 // Restarts either every kernel in the Session (target omitted, preserving the historical behavior)
 // or one exact data-kernel target. Runtime boundaries reject half-specified targets.
 export type NotebookRestartRequest =
-  | (NotebookSessionRequest & { language: NotebookLanguage; environment: string; kernel?: never })
-  | (NotebookSessionRequest & { kernel: 'repl'; language?: never; environment?: never })
-  | (NotebookSessionRequest & { language?: never; environment?: never; kernel?: never })
+  | (NotebookSessionRequest & {
+      language: NotebookLanguage
+      environment: string
+      kernel?: never
+      expectedKernelEpochId?: string
+    })
+  | (NotebookSessionRequest & {
+      kernel: 'repl'
+      language?: never
+      environment?: never
+      expectedKernelEpochId?: string
+    })
+  | (NotebookSessionRequest & {
+      language?: never
+      environment?: never
+      kernel?: never
+      expectedKernelEpochId?: never
+    })
 
 // A normal state read returns the latest renderer window. Transcript hydration may additionally
 // request immutable historical Runs by id without changing or widening that default window.

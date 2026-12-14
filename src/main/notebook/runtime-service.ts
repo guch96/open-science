@@ -3349,6 +3349,9 @@ class NotebookRuntimeService {
         }
       }
 
+      const expectedEpoch = request.expectedKernelEpochId
+      if (expectedEpoch !== undefined && !target)
+        throw new Error('A confirmed Notebook restart requires a target.')
       const admission = this.createExecutionAdmission()
       await admission.prepare('restart')
       admission.assertCurrent('restart')
@@ -3373,6 +3376,13 @@ class NotebookRuntimeService {
         const wasDurablyTerminated = session.hasDurableKernelTermination(processKey)
         const hasTargetState = statusBeforeRestart !== undefined || wasDurablyTerminated
 
+        if (
+          expectedEpoch !== undefined &&
+          !session.canRestartIdleProcess(processKey, expectedEpoch)
+        ) {
+          throw new Error('The Notebook has changed or is no longer idle.')
+        }
+
         if (hasTargetState) {
           session.setKernelStatus(processKey, 'restarting')
           this.sessionLifecycle.notifyChanged(session)
@@ -3380,7 +3390,8 @@ class NotebookRuntimeService {
 
         const restartTransition = (async (): Promise<void> => {
           try {
-            await session.drainExecution(processKey)
+            // A confirmed idle restart must never wait for a newer calculation and then stop it.
+            if (expectedEpoch === undefined) await session.drainExecution(processKey)
             await session.restartExecutorProcess(language, environment)
             if (hasTargetState) {
               await this.sessionLifecycle.persistKernelStatus(session, 'idle', processKey)
