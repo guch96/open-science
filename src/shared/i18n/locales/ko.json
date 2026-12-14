@@ -7206,7 +7206,7 @@
     "Restart this Notebook": "이 Notebook 다시 시작",
     "Restarting clears the variables in this Notebook. Saved files and results are kept.": "다시 시작하면 이 Notebook의 변수가 지워집니다. 저장한 파일과 결과는 유지됩니다.",
     "The Notebook has changed or is no longer idle.": "Notebook이 변경되었거나 작업을 시작했습니다.",
-    "The current workspace still allows reading and writing.": "현재 워크스페이스을 통해 계속 읽고 쓸 수 있습니다.",
+    "The current workspace still allows reading and writing.": "현재 워크스페이스를 통해 계속 읽고 쓸 수 있습니다.",
     "Access through {{name}}: {{mode}}.": "접근 경로: {{name}} · 권한: {{mode}}.",
     "In standard mode, your system account may still allow reading and writing.": "표준 모드에서는 시스템 계정으로 계속 읽고 쓸 수 있습니다.",
     "Shared access now allows reading and writing. This Notebook still has read-only access. Use a new Session or restart this Notebook after computation finishes.": "공유 권한이 읽기 및 쓰기로 변경되었습니다. 이 Notebook은 여전히 읽기 전용입니다. 새 세션을 사용하거나 계산이 끝난 후 이 Notebook을 다시 시작하세요.",
