@@ -11,7 +11,10 @@ import {
 } from './execution-admission'
 import { createWslExecutionMemoryPolicy } from './memory-policy-wsl'
 import type { NotebookSandboxedSpawn } from './process-sandbox'
-import { NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE } from './process-sandbox'
+import {
+  NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE,
+  NotebookFolderPermissionsChangedError
+} from './process-sandbox'
 import { ExecutionDeadline } from './execution-deadline'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -41,6 +44,7 @@ type Launch = (
   controlPipe?: string
 ) => Promise<{
   memoryProbe?: NotebookSandboxedSpawn['memoryProbe']
+  folderPermissionsCurrent?: NotebookSandboxedSpawn['folderPermissionsCurrent']
   completion: Promise<NotebookShellResult>
   beginExecution: (
     request: NotebookShellProcessRequest,
@@ -155,6 +159,7 @@ export class ShellCellSession {
   private closed = false
   private cwd?: string
   private launchContext?: string
+  private folderPermissionsCurrent?: NotebookSandboxedSpawn['folderPermissionsCurrent']
   private bootstrapReady?: { promise: Promise<void>; resolve(): void }
   private bootstrapBuffer = ''
   private readonly protocolName = `__os_cell_${randomUUID().replaceAll('-', '')}`
@@ -402,17 +407,21 @@ export class ShellCellSession {
         recovery: error.recovery
       }
     }
-    const context = JSON.stringify([
-      request.cwd,
-      request.handoffDir,
-      request.runtimeRoot,
-      request.notebookSessionRoot,
-      request.inputRoot,
-      request.protectedDirs,
-      request.environment,
-      request.grantedRoots
-    ])
-    const reset = this.child && this.launchContext !== context
+    const context = (includeGrants: boolean): string =>
+      JSON.stringify([
+        request.cwd,
+        request.handoffDir,
+        request.runtimeRoot,
+        request.notebookSessionRoot,
+        request.inputRoot,
+        request.protectedDirs,
+        request.environment,
+        includeGrants ? request.grantedRoots : undefined
+      ])
+    const reset =
+      this.child &&
+      (this.launchContext !== context(!this.folderPermissionsCurrent) ||
+        this.folderPermissionsCurrent?.() === false)
     if (reset) {
       this.lifetime.abort()
       await this.completion
@@ -457,7 +466,6 @@ export class ShellCellSession {
         this.processResult = undefined
         this.launchedProcess = false
         this.cleanupVerified = false
-        this.launchContext = context
         const control = powershell ? await this.openControl() : undefined
         const ready = Promise.withResolvers<void>()
         const bootstrap =
@@ -490,6 +498,8 @@ export class ShellCellSession {
           this.nativeControl ? control?.name : undefined
         )
         this.beginExecution = launched.beginExecution
+        this.folderPermissionsCurrent = launched.folderPermissionsCurrent
+        this.launchContext = context(!this.folderPermissionsCurrent)
         this.annotateStderr = launched.annotateStderr
         this.retryCleanup = launched.retryCleanup
         this.completion = launched.completion.then((exit) => {
@@ -565,6 +575,8 @@ export class ShellCellSession {
         const frame = this.frame(request.command, this.cell!.marker, powershell)
         request.signal?.throwIfAborted()
         request.executionAdmission?.assertCurrent('dispatch')
+        if (this.folderPermissionsCurrent?.() === false)
+          throw new NotebookFolderPermissionsChangedError()
         input.write(frame)
         this.lastCell = createNotebookCellPreview(request.command)
       }

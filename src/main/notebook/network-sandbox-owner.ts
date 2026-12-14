@@ -1276,6 +1276,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ? { requestProcessTreeTermination: wrapped.requestProcessTreeTermination }
         : {}),
       ...(wrapped.confirmProcessState ? { confirmProcessState: wrapped.confirmProcessState } : {}),
+      ...(readRevision ? { folderPermissionsCurrent: () => revision === readRevision() } : {}),
       ...(windowsProtectionRequired !== undefined || readRevision
         ? {
             beginSpawn: () => {

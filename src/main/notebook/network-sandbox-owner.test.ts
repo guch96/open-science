@@ -856,7 +856,9 @@ describe('NotebookNetworkSandboxOwner', () => {
     try {
       const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
       expect(filesystem.optionalReadWriteRoots).not.toContain('D:\\data')
+      expect(prepared.folderPermissionsCurrent?.()).toBe(true)
       revision++
+      expect(prepared.folderPermissionsCurrent?.()).toBe(false)
       expect(() => prepared.beginSpawn?.()).toThrow('Folder permissions changed')
     } finally {
       await prepared.cleanup('spawn-failed', {

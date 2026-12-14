@@ -111,6 +111,8 @@ export type NotebookSandboxedSpawn = Readonly<{
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<NotebookSandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
+  /** A persistent Shell must check its actual launch grants before accepting another command. */
+  folderPermissionsCurrent?: () => boolean
   beginExecution?: (request?: {
     commandText: string
     executionReference?: string
