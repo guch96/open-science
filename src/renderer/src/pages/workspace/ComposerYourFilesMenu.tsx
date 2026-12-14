@@ -21,7 +21,11 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
 
-import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
+import {
+  GrantFolderAccessDialog,
+  FolderGrantFeedback,
+  type FolderGrantResult
+} from './GrantFolderAccessDialog'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 import { FolderAccessMenu, useFolderAccessActions } from './project-files-granted-root-menu-row'
 
@@ -49,6 +53,7 @@ export const ComposerYourFilesMenu = ({
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [listings, setListings] = useState<Record<string, DirListing>>({})
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
+  const [folderGrant, setFolderGrant] = useState<FolderGrantResult>()
   // Files inserted during this submenu session, keyed `${rootId}:${relativePath}`. Purely local:
   // the set resets when the submenu closes, so the green check marks "added this time".
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set())
@@ -88,6 +93,7 @@ export const ComposerYourFilesMenu = ({
     if (!open) {
       actions.clear()
       setAddedKeys(new Set())
+      setFolderGrant(undefined)
       return
     }
     if (loaded || !window.api?.localFs) return
@@ -272,6 +278,12 @@ export const ComposerYourFilesMenu = ({
                 {t('Grant folder…')}
               </button>
             </div>
+            {folderGrant ? (
+              <FolderGrantFeedback
+                result={folderGrant}
+                onDismiss={() => setFolderGrant(undefined)}
+              />
+            ) : null}
             {actions.feedback}
             {loaded && roots.length === 0 ? (
               <div className="px-2 py-1.5 text-[12px] leading-4 text-text-300">
@@ -339,7 +351,14 @@ export const ComposerYourFilesMenu = ({
       </DropdownMenuSub>
       {/* Hosted here so a fresh grant is one click from the tree; the dialog updates the store on
           success, which re-renders the root list above. */}
-      <GrantFolderAccessDialog open={grantDialogOpen} onOpenChange={setGrantDialogOpen} />
+      <GrantFolderAccessDialog
+        open={grantDialogOpen}
+        onOpenChange={setGrantDialogOpen}
+        onGranted={(result) => {
+          setFolderGrant(result)
+          if (!expandedDirs[result.root.path]) toggleDir(result.root.path)
+        }}
+      />
     </>
   )
 }

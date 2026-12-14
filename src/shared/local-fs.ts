@@ -57,6 +57,7 @@ export type GrantedLocalRoot = {
   // The Agent input resolver snapshots files from read-only roots and exposes source paths only for
   // read/write roots.
   access: GrantedLocalRootAccess
+  writeRestriction?: { unverifiedSessionIds: string[] }
 }
 
 export type GrantedLocalRootAccess = 'ro' | 'rw'

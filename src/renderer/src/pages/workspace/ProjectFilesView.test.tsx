@@ -4951,13 +4951,9 @@ describe('ProjectFilesView — granted local folders', () => {
 
     await clickElement(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await clickElement(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await clickElement(
-      document.body
-        .querySelector('[data-testid="grant-folder-access-confirmation"]')
-        ?.querySelector('button:last-of-type')
-    )
 
     expect(grantRoot).toHaveBeenCalledWith({ path: '/Users/roxi/Projects', access: 'ro' })
+    expect(container.textContent).toContain('Granted access to Projects · Read-only')
     // Dialog closed; the new root is selected in the local browser.
     expect(document.body.textContent).not.toContain('Grant folder access')
     expect(container.querySelector('[aria-label="Local file browser"]')).not.toBeNull()
