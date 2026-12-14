@@ -113,7 +113,7 @@ describe('Notebook folder access recovery', () => {
       parent: String.raw`\\fixture-server\share\My Folder`
     }
   ])(
-    'preserves the exact $platform diagnostic path through dialog confirmation',
+    'preserves the exact $platform diagnostic path through the grant dialog',
     async ({ platform, file, parent }) => {
       window.api.platform = platform
       listDir.mockImplementation(async (candidate: string) => {
@@ -127,13 +127,12 @@ describe('Notebook folder access recovery', () => {
       expect(listDir).toHaveBeenCalledWith(parent)
       expect(grantRoot).not.toHaveBeenCalled()
       await click('[data-testid="grant-access-grant"]')
-      await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
       expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: parent, access: 'ro' })
       expect(execute).not.toHaveBeenCalled()
     }
   )
 
-  it('prefills the immediate file parent and requires both explicit confirmations', async () => {
+  it('prefills the immediate file parent and grants only on explicit submission', async () => {
     await open()
     expect(listDir).toHaveBeenCalledWith(path)
     expect(listDir).toHaveBeenCalledWith(folder)
@@ -143,21 +142,16 @@ describe('Notebook folder access recovery', () => {
     ).toBe('ro')
     expect(grantRoot).not.toHaveBeenCalled()
     await click('[data-testid="grant-access-grant"]')
-    expect(document.body.textContent).toContain('stop active Notebook kernels')
-    expect(grantRoot).not.toHaveBeenCalled()
-    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
+    expect(document.body.textContent).not.toContain('stop active Notebook kernels')
     expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'ro' })
     expect(document.body.textContent).toContain('Run the command again when you are ready.')
     expect(execute).not.toHaveBeenCalled()
     expect(record.text.stdout).toBe('{"error":"access failed"}')
   })
 
-  it.each(['cancel', 'decline', 'escape'] as const)('does not grant on %s', async (action) => {
+  it.each(['cancel', 'escape'] as const)('does not grant on %s', async (action) => {
     await open()
-    if (action === 'decline') {
-      await click('[data-testid="grant-access-grant"]')
-      await click('[data-testid="grant-folder-access-confirmation"] button:first-of-type')
-    } else if (action === 'cancel') await click('[data-testid="grant-access-cancel"]')
+    if (action === 'cancel') await click('[data-testid="grant-access-cancel"]')
     else await act(async () => fireEvent.keyDown(document.body, { key: 'Escape' }))
     expect(grantRoot).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
@@ -167,7 +161,6 @@ describe('Notebook folder access recovery', () => {
     await open()
     await click('[role="radio"][value="rw"]')
     await click('[data-testid="grant-access-grant"]')
-    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
     expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'rw' })
     expect(execute).not.toHaveBeenCalled()
   })
@@ -199,7 +192,6 @@ describe('Notebook folder access recovery', () => {
     await open()
     expect(listDir).not.toHaveBeenCalledWith(folder)
     await click('[data-testid="grant-access-grant"]')
-    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
     expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path, access: 'ro' })
   })
 
@@ -236,7 +228,6 @@ describe('Notebook folder access recovery', () => {
     grantRoot.mockRejectedValue(new Error('cleanup incomplete'))
     await open()
     await click('[data-testid="grant-access-grant"]')
-    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
     expect(document.body.querySelector('[data-testid="grant-access-error"]')).not.toBeNull()
     expect(document.body.textContent).not.toContain('Folder access was updated.')
     expect(execute).not.toHaveBeenCalled()

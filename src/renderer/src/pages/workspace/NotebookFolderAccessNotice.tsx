@@ -36,7 +36,7 @@ const FolderAccessAction = ({ path }: { path: string }): React.JSX.Element | nul
         open={open}
         onOpenChange={setOpen}
         initialPath={path}
-        onGranted={() => setGranted(true)}
+        onGranted={({ action }) => setGranted(action !== 'selected')}
       />
     </div>
   )

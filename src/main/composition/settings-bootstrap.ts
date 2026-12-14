@@ -207,6 +207,7 @@ export async function composeSettingsBootstrap({
         return (await service.getPackageMirror()).caBundle
       },
       getGrantedLocalRoots: async () => grantedRootsRepositoryRef.current?.list() ?? [],
+      grantedRootsRevision: () => grantedRootsRepositoryRef.current?.launchRevision,
       recordStatus: (projectId, sessionId, recordId) =>
         getRuntimeRef().current?.networkApprovalRecordStatus(projectId, sessionId, recordId) ??
         Promise.resolve(undefined),

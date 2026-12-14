@@ -375,6 +375,19 @@ describe('LocalFsService granted roots', () => {
     expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
   })
 
+  it('reuses an identical grant submitted through an alias while notebook cleanup is unresolved', async () => {
+    const folder = join(home, 'Documents')
+    const alias = join(outside, 'documents-link')
+    await symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const initial = await grantService.grantRoot({ path: folder, access: 'rw' })
+    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
+    const persist = vi.spyOn(storeStub, 'upsertByPath')
+
+    await expect(grantService.grantRoot({ path: alias, access: 'rw' })).resolves.toEqual(initial)
+    expect(persist).not.toHaveBeenCalled()
+    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+  })
+
   it('preserves the requested path while preflighting the canonical grant before persistence', async () => {
     const folder = join(home, 'Documents')
     const alias = join(outside, 'documents-link')
@@ -427,7 +440,18 @@ describe('LocalFsService granted roots', () => {
     expect(store).toEqual([granted])
   })
 
-  it.each(['regrant', 'setAccess', 'remove'] as const)(
+  it('revokes a new read-only folder immediately despite unverified Notebook exits', async () => {
+    const path = join(home, '通路包-示例数据与图表')
+    await mkdir(path)
+    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
+    const [granted] = await grantService.grantRoot({ path, access: 'ro' })
+
+    await expect(grantService.removeGrantedRoot({ id: granted.id })).resolves.toEqual([])
+    await expect(grantService.listGrantedRoots()).resolves.toEqual([])
+    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+  })
+
+  it.each(['regrant', 'setAccess'] as const)(
     'blocks %s during incomplete cleanup and allows retry after confirmation',
     async (operation) => {
       const [granted] = await grantService.grantRoot({
@@ -437,22 +461,18 @@ describe('LocalFsService granted roots', () => {
       const change = (): Promise<GrantedLocalRoot[]> => {
         if (operation === 'regrant')
           return grantService.grantRoot({ path: granted.path, access: 'ro' })
-        if (operation === 'setAccess')
-          return grantService.setGrantedRootAccess({ id: granted.id, access: 'ro' })
-        return grantService.removeGrantedRoot({ id: granted.id })
+        return grantService.setGrantedRootAccess({ id: granted.id, access: 'ro' })
       }
       beforeGrantedRootsChange.mockResolvedValueOnce({ reaped: false })
       await expect(change()).rejects.toThrow(/cleanup is incomplete/i)
       expect(store).toEqual([granted])
       beforeGrantedRootsChange.mockResolvedValueOnce({ reaped: true })
-      await expect(change()).resolves.toEqual(
-        operation === 'remove' ? [] : [{ ...granted, access: 'ro' }]
-      )
+      await expect(change()).resolves.toEqual([{ ...granted, access: 'ro' }])
     }
   )
 
   it.skipIf(process.platform === 'win32')(
-    'adds B after Bash cleanup is unconfirmed, but blocks downgrade and revoke until retry',
+    'adds B and revokes A after Bash cleanup is unconfirmed',
     async () => {
       const adapter = new NotebookShellProcessAdapter(process.platform)
       let cleanupVerified = true
@@ -489,15 +509,10 @@ describe('LocalFsService granted roots', () => {
         await expect(grantService.setGrantedRootAccess({ id: a.id, access: 'ro' })).rejects.toThrow(
           /cleanup is incomplete/i
         )
-        await expect(grantService.removeGrantedRoot({ id: a.id })).rejects.toThrow(
-          /cleanup is incomplete/i
-        )
-        expect(await grantService.listGrantedRoots()).toEqual(roots)
-        cleanupVerified = true
-        await grantService.grantRoot({ path: a.path, access: 'ro' })
-        await grantService.setGrantedRootAccess({ id: a.id, access: 'rw' })
+        beforeGrantedRootsChange.mockClear()
         await grantService.removeGrantedRoot({ id: a.id })
         expect(await grantService.listGrantedRoots()).toEqual([roots[1]])
+        expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
       } finally {
         expect(await adapter.shutdown()).toEqual({ reaped: true })
       }
