@@ -6243,6 +6243,138 @@ mod windows_host {
         }
 
         #[test]
+        fn live_appcontainer_downgrade_preserves_open_writer_and_denies_new_writes() -> Result<()> {
+            use base64::Engine;
+
+            struct TestProfile(Vec<u16>);
+            impl Drop for TestProfile {
+                fn drop(&mut self) {
+                    unsafe { DeleteAppContainerProfile(PCWSTR(self.0.as_ptr())) }.unwrap();
+                }
+            }
+            let installation_id = &new_resource_key()?[..24];
+            let profile_name = format!("OpenScience.Test.{installation_id}");
+            let name = wide(&profile_name);
+            let label = PCWSTR(name.as_ptr());
+            let _sid = OwnedSid(unsafe { CreateAppContainerProfile(label, label, label, None) }?);
+            let _profile = TestProfile(name);
+            let parent = unique_test_root("live-downgrade");
+            let root = parent.join(installation_id);
+            let data = parent.join("数据");
+            let control = parent.join("control");
+            fs::create_dir_all(&data)?;
+            fs::create_dir_all(&control)?;
+            let result = data.join("结果.csv");
+            fs::write(&result, "")?;
+            fs::write(data.join("replace.csv"), "replacement")?;
+            let data_path = data.to_string_lossy().into_owned();
+            let baseline = capture_acl_snapshot(&data_path)?;
+            let run = |writer: bool| -> Result<u32> {
+                let mut spec = policy_spec(vec![], vec![control.to_string_lossy().into_owned()], vec![], vec![]);
+                if writer {
+                    spec.optional_read_write_roots.push(data_path.clone());
+                } else {
+                    spec.optional_read_only_roots.push(data_path.clone());
+                }
+                let script = r#"
+                    $ErrorActionPreference = 'Stop'
+                    $folder = [IO.Path]::GetFullPath('..\数据')
+                    $result = $folder + '\结果.csv'
+                    function Denied($operation) {
+                        try { & $operation } catch {
+                            if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { return }
+                            throw
+                        }
+                        throw "Unexpected write: $operation"
+                    }
+                    if ($writer) {
+                        $file = [IO.File]::Open($result, 'Open', 'Write', 'ReadWrite, Delete')
+                        $file.WriteByte(65)
+                        $file.Flush()
+                        [IO.File]::WriteAllText('ready', "$PID")
+                        while (![IO.File]::Exists('continue')) { Start-Sleep -Milliseconds 20 }
+                        $file.WriteByte(66)
+                        $file.Flush()
+                        Denied { [IO.File]::Open($result, 'Open', 'Write', 'ReadWrite, Delete').Dispose() }
+                        $file.Dispose()
+                    }
+                    Denied { [IO.File]::OpenWrite($result).Dispose() }
+                    Denied { [IO.File]::WriteAllText($folder + '\new.csv', 'new') }
+                    Denied { [IO.File]::WriteAllText($result, 'overwrite') }
+                    Denied { [IO.File]::Delete($result) }
+                    Denied { [IO.File]::Move($result, $folder + '\moved.csv') }
+                    Denied { [IO.File]::Replace($folder + '\replace.csv', $result, $folder + '\backup.csv') }
+                    [IO.File]::WriteAllText("done-$writer", "$PID|$([IO.File]::ReadAllText($result))")
+                    if ($writer) {
+                        while (![IO.File]::Exists('finish')) { Start-Sleep -Milliseconds 20 }
+                    }
+                "#;
+                let code = format!("$writer = ${writer}\n{script}");
+                let encoded = base64::engine::general_purpose::STANDARD.encode(
+                    code.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+                );
+                spec.executable = Path::new(&std::env::var_os("SystemRoot").unwrap())
+                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                    .to_string_lossy().into_owned();
+                spec.cwd = control.to_string_lossy().into_owned();
+                spec.arguments = vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), encoded];
+                let lock = OperationLock::acquire(installation_id)?;
+                let sid = profile_sid(&profile_name)?;
+                let id = new_lease_id()?;
+                let mut capability = CommandCapability::new(command_capability_name(installation_id, &id))?;
+                let mut lease = AclLease::acquire(installation_id, &root, id, &capability, &spec)?;
+                let exit = launch_child(&spec, sid.0, &mut capability, lock, 20_000, None);
+                lease.release()?;
+                exit
+            };
+            std::thread::scope(|scope| -> Result<()> {
+                let writer = scope.spawn(|| run(true));
+                while !control.join("ready").exists() && !writer.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if writer.is_finished() {
+                    bail!("writer exited before downgrade: {:?}", writer.join().unwrap());
+                }
+                assert_eq!(fs::read_to_string(&result)?, "A");
+                {
+                    let _lock = OperationLock::acquire(installation_id)?;
+                    let mut state = read_acl_state(installation_id, &root)?.unwrap();
+                    let [lease] = state.leases.as_mut_slice() else { bail!("expected one writer") };
+                    let grant = lease.grants.iter_mut().find(|grant| paths_equal(&grant.path, &data)).unwrap();
+                    assert_eq!(grant.access, AclGrant::ModifyTree);
+                    grant.access = AclGrant::ReadOnlyTree;
+                    let receipt = acl_directory(&root).join(format!("{}.json", lease.lease_id));
+                    fs::write(receipt, serde_json::to_vec(&lease)?)?;
+                    write_acl_state(&root, &state)?;
+                    rebuild_acl_state(&mut state, &root)?;
+                }
+                fs::write(data.join("external.csv"), "outside")?;
+                fs::write(control.join("continue"), "")?;
+                while !control.join("done-True").exists() && !writer.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if writer.is_finished() {
+                    bail!("writer exited during downgrade: {:?}", writer.join().unwrap());
+                }
+                let reader = run(false);
+                fs::write(control.join("finish"), "")?;
+                assert_eq!(writer.join().unwrap()?, 0);
+                assert_eq!(reader?, 0);
+                Ok(())
+            })?;
+            let pid = fs::read_to_string(control.join("ready"))?;
+            assert_eq!(fs::read_to_string(control.join("done-True"))?, format!("{pid}|AB"));
+            assert!(fs::read_to_string(control.join("done-False"))?.ends_with("|AB"));
+            assert_eq!(fs::read_to_string(&result)?, "AB");
+            assert_eq!(fs::read_to_string(data.join("replace.csv"))?, "replacement");
+            assert_eq!(fs::read_to_string(data.join("external.csv"))?, "outside");
+            assert!(!data.join("new.csv").exists());
+            assert_eq!(capture_acl_snapshot(&data_path)?.dacl_sddl, baseline.dacl_sddl);
+            fs::remove_dir_all(parent)?;
+            Ok(())
+        }
+
+        #[test]
         fn changing_another_lease_never_revokes_a_live_runtime_grant() {
             use std::sync::{
                 Arc,
