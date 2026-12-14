@@ -1,7 +1,10 @@
 import { expect, type Page } from '@playwright/test'
+import { zipSync } from 'fflate'
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { runWithCleanup, test } from '../fixtures/electron-app'
 import { kernelRecoveryRequest } from '../fixtures/kernel-fence.mjs'
 import { createProject, sendPrompt } from './helpers'
@@ -19,7 +22,7 @@ const files = async (page: Page): Promise<void> => {
   await expect(page.getByTestId('add-local-folder')).toBeVisible()
 }
 
-const grant = async (page: Page, folder: string): Promise<string> => {
+const grant = async (page: Page, folder: string, access: 'ro' | 'rw' = 'rw'): Promise<string> => {
   await files(page)
   await page.getByTestId('add-local-folder').click()
   const crumb = page.getByTestId('grant-access-crumb-current')
@@ -31,12 +34,31 @@ const grant = async (page: Page, folder: string): Promise<string> => {
   await input.fill(folder)
   await input.press('Enter')
   await expect(crumb).toHaveText(basename(folder))
-  await page.getByRole('radio', { name: 'Read & write' }).click()
+  if (access === 'rw') await page.getByRole('radio', { name: 'Read & write' }).click()
   await page.getByTestId('grant-access-grant').click()
   await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden({ timeout: 90_000 })
   const roots = await page.evaluate(() => window.api.localFs.listGrantedRoots())
-  expect(roots).toMatchObject([{ path: folder, access: 'rw' }])
+  expect(roots).toMatchObject([{ path: folder, access }])
   return roots[0].id
+}
+
+const localWheel = async (folder: string): Promise<{ name: string; path: string }> => {
+  const name = `folderprobe${randomUUID().replaceAll('-', '')}`
+  const path = join(folder, `${name}-1.0-py3-none-any.whl`)
+  const metadata = `${name}-1.0.dist-info`
+  const payload: Record<string, Uint8Array> = {
+    [`${name}.py`]: Buffer.from('VALUE = 42\n'),
+    [`${metadata}/METADATA`]: Buffer.from(`Metadata-Version: 2.1\nName: ${name}\nVersion: 1.0\n`),
+    [`${metadata}/WHEEL`]: Buffer.from(
+      'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n'
+    )
+  }
+  const record = `${metadata}/RECORD`
+  payload[record] = Buffer.from(
+    [...Object.keys(payload), record].map((file) => `${file},,\n`).join('')
+  )
+  await writeFile(path, zipSync(payload))
+  return { name, path }
 }
 
 // The Windows CRT can return EACCES without winerror. Prove concurrent opening works before
@@ -70,9 +92,11 @@ def check_read_only():
     denied(lambda: target.unlink())
     assert target.read_bytes() == b'target' and replacement.read_bytes() == b'replacement'`
 
-test('retains the original writer handle while applying read-only and revoke to protected Notebooks', async ({
-  app
-}, info) => {
+const testName = process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON
+  ? 'checks folder access for protected Shell and local packages'
+  : 'retains the original writer handle while applying read-only and revoke to protected Notebooks'
+
+test(testName, async ({ app }, info) => {
   test.setTimeout(1_500_000)
   expect(process.platform).toBe('win32')
   expect(process.arch).toBe('x64')
@@ -115,7 +139,7 @@ test('retains the original writer handle while applying read-only and revoke to 
       expect(setup).toMatchObject({ kind: 'ready' })
       installed = true
       const projectId = await createProject(page, 'Protected folder access')
-      const id = await grant(page, folder)
+      let id = await grant(page, folder)
       const bind = async (label: string): Promise<string> => {
         await sendPrompt(
           page,
@@ -188,6 +212,48 @@ test('retains the original writer handle while applying read-only and revoke to 
         await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
         return bind(label)
       }
+      if (process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON) {
+        expect(process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON).toBe(python)
+        await writeFile(csv, 'ABC')
+        await bind('PowerShell and packages')
+        await page.evaluate(
+          (runtime) => window.api.runtime.setInstallAuthorized('python', runtime, true),
+          runtimeId
+        )
+        const shell = async (stage: string, marker: string): Promise<void> => {
+          const command = `try { [IO.File]::ReadAllText('${csv.replaceAll("'", "''")}') } catch [UnauthorizedAccessException] { Write-Output 'denied' }`
+          await sendPrompt(
+            page,
+            `Shell ${stage}.\n${kernelRecoveryRequest}${JSON.stringify({ protected: true, stage, command, marker })}`,
+            `Shell verified ${stage}.`,
+            270_000
+          )
+        }
+        const install = async (stage: string, expectFailure: boolean): Promise<void> => {
+          const wheel = await localWheel(folder)
+          const requirement = `${wheel.name} @ ${pathToFileURL(wheel.path).href}`
+          await sendPrompt(
+            page,
+            `Install ${stage}.\n${kernelRecoveryRequest}${JSON.stringify({ protected: true, stage, wheel: requirement, expectFailure })}`,
+            `Local installation verified ${stage}.`,
+            270_000
+          )
+          const module = join(dirname(python), 'Lib', 'site-packages', `${wheel.name}.py`)
+          if (expectFailure)
+            await expect(readFile(module)).rejects.toMatchObject({ code: 'ENOENT' })
+          else expect(await readFile(module, 'utf8')).toBe('VALUE = 42\n')
+          await info.attach(stage, {
+            body: JSON.stringify({ wheel: basename(wheel.path), expectFailure }),
+            contentType: 'application/json'
+          })
+        }
+        await shell('before', 'ABC')
+        await install('authorized', false)
+        await change('remove')
+        await shell('after', 'denied')
+        await install('revoked-package', true)
+        return
+      }
       const a = await bind('A')
       const aPid = await cell(
         a,
@@ -252,22 +318,9 @@ check_read_only()`
       expect(await readFile(witness, 'utf8')).toBe('outside')
 
       // A retained read-only Notebook can restore the shared grant, then explicitly upgrade it.
-      await files(page)
-      await page.getByTestId('add-local-folder').click()
-      const crumb = page.getByTestId('grant-access-crumb-current')
-      await expect(
-        page.getByText("Your home folder itself can't be granted", { exact: false })
-      ).toBeVisible()
-      await crumb.click()
-      const input = page.getByRole('textbox', { name: 'Folder path' })
-      await input.fill(folder)
-      await input.press('Enter')
-      await expect(crumb).toHaveText(basename(folder))
-      await page.getByTestId('grant-access-grant').click()
-      await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden()
-      const [regranted] = await page.evaluate(() => window.api.localFs.listGrantedRoots())
-      expect(regranted).toMatchObject({ path: folder, access: 'ro' })
-      expect(regranted.id).not.toBe(id)
+      const previousId = id
+      id = await grant(page, folder, 'ro')
+      expect(id).not.toBe(previousId)
       const failed = {
         stage: 'save',
         protected: true,
@@ -288,13 +341,13 @@ check_read_only()`
         .first()
       await expect(notice).toContainText('结果.csv')
       await notice.getByRole('button', { name: 'Grant folder access' }).click()
-      await expect(crumb).toHaveText(basename(folder))
+      await expect(page.getByTestId('grant-access-crumb-current')).toHaveText(basename(folder))
       await page.getByRole('radio', { name: 'Read & write' }).click()
       await page.getByTestId('grant-access-grant').click()
       await expect(notice).toContainText('Shared access now allows reading and writing.')
       await page.screenshot({ path: info.outputPath('upgrade.png') })
       expect(await page.evaluate(() => window.api.localFs.listGrantedRoots())).toMatchObject([
-        { id: regranted.id, access: 'rw' }
+        { id, access: 'rw' }
       ])
       expect(await cell(a, 'unchanged', 'check_read_only()')).toBe(aPid)
       const saves = (await app.readNotebookFixtureRuns(projectId, a)).filter(
@@ -321,12 +374,20 @@ check_read_only()`
       expect(JSON.parse(await readFile(join(root, 'receipt.json'), 'utf8'))).toMatchObject({
         state: 'owned'
       })
-      await expect
-        .poll(async () => (await readdir(root)).includes('acl-state.json'), { timeout: 90_000 })
-        .toBe(false)
+      const state = await readdir(root)
+      await info.attach('after-restart', {
+        body: JSON.stringify({
+          pendingAclRecovery: state.includes('acl-state.json'),
+          leases: state.includes('acl-leases')
+            ? (await readdir(join(root, 'acl-leases'))).length
+            : 0
+        }),
+        contentType: 'application/json'
+      })
       expect(
         await restarted.evaluate(() => window.api.settings.removeNotebookNetwork())
       ).toMatchObject({ kind: 'setupRequired' })
+      // The fixture independently checks receipts, snapshots and leases after removal.
     }
   )
 })

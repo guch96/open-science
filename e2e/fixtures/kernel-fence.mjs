@@ -18,6 +18,25 @@ export async function exerciseKernelRecovery(client, prompt, toolResult) {
       { allowToolError: input.expectFailure === true }
     )
   const language = input.language ?? 'python'
+  if (input.command) {
+    const shell = await call('bash_execute', { command: input.command })
+    if (shell.exitCode !== 0 || !shell.stdout?.includes(input.marker))
+      throw new Error(`Unexpected Shell result: ${JSON.stringify(shell)}`)
+    return `Shell verified ${input.stage}.`
+  }
+  if (input.wheel) {
+    const result = await call('manage_packages', {
+      language: 'python',
+      packages: [input.wheel],
+      usePip: true
+    })
+    const denied =
+      /permission denied|access is denied|winerror 5|errno 13/i.test(result.diagnostics) &&
+      result.diagnostics.includes(input.wheel.split('/').at(-1))
+    if (input.expectFailure ? result.ok !== false || !denied : result.ok !== true)
+      throw new Error(`Unexpected local installation result: ${JSON.stringify(result)}`)
+    return `Local installation verified ${input.stage}.`
+  }
   if (input.runtimeId) {
     const binding = await call('notebook_bind_runtime', {
       language,
