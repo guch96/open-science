@@ -196,6 +196,43 @@ test('reads back a committed revoke when the acknowledgement is lost', async ({ 
   expect(await roots(await app.restart())).toEqual([])
 })
 
+for (const access of ['ro', 'rw'] as const) {
+  test(`preserves the first read-only grant when another window submits ${access}`, async ({
+    app
+  }) => {
+    await app.completeOnboarding()
+    const a = await app.configureFakeAgent()
+    await createProject(a, 'Pending first grant')
+    const b = await app.openAdditionalRenderer()
+    await createProject(b, 'First grant')
+    const path = await app.createTestDirectory('first-grant')
+    await writeFile(join(path, '结果.csv'), '42')
+    await choose(a, path, 'files')
+    if (access === 'rw') await a.getByRole('radio', { name: 'Read & write' }).click()
+    await choose(b, path, 'files')
+    const firstFilter = await app.interceptNextFolderRequest('observe-filter')
+    await submit(b)
+    await expect.poll(() => firstFilter.evaluate((state) => state.reached)).toBe(true)
+    const original = await roots(b)
+    expect(original).toMatchObject([{ path, access: 'ro' }])
+    await expect(b.getByTestId('files-view').getByText('结果.csv')).toBeVisible()
+    if (access === 'rw') {
+      await a.getByTestId('grant-access-grant').click()
+      await expect(
+        a.getByText('Folder permissions changed. Review the current settings.')
+      ).toBeVisible()
+    } else {
+      const nextFilter = await app.interceptNextFolderRequest('observe-filter')
+      await submit(a)
+      await expect.poll(() => nextFilter.evaluate((state) => state.reached)).toBe(true)
+      await expect(a.getByTestId('files-view').getByText('结果.csv')).toBeVisible()
+    }
+    expect(await roots(a)).toEqual(original)
+    expect(await roots(b)).toEqual(original)
+    expect(await roots(await app.restart())).toEqual(original)
+  })
+}
+
 for (const action of ['upgrade', 'revoke'] as const) {
   test(`rejects a delayed menu ${action} after another window revokes and regrants`, async ({
     app

@@ -287,6 +287,15 @@ check_read_only()`
       expect(bPid).not.toBe(aPid)
       await change('remove')
       expect(await cell(b, 'retained', 'check_read_only()')).toBe(bPid)
+      const reports = await app.createTestDirectory('reports')
+      const report = join(reports, '实验报告.csv')
+      await writeFile(report, 'original')
+      const reportsId = await grant(page, reports)
+      const oldAccess = `check_read_only()
+report = Path(${JSON.stringify(report)})
+denied(lambda: report.read_bytes())
+denied(lambda: report.open('ab').close())`
+      expect(await cell(b, 'before-regrant', oldAccess)).toBe(bPid)
       const c = await fresh('C')
       const cPid = await cell(
         c,
@@ -294,8 +303,12 @@ check_read_only()`
         `${probe(csv)}
 denied(lambda: p.read_bytes())
 denied(lambda: p.open('ab').close())
-denied(lambda: (p.parent / 'new.csv').write_bytes(b'new'))`
+denied(lambda: (p.parent / 'new.csv').write_bytes(b'new'))
+report = Path(${JSON.stringify(report)})
+assert report.read_text() == 'original'
+report.write_text('from C')`
       )
+      expect(await readFile(report, 'utf8')).toBe('from C')
       expect(new Set([aPid, bPid, cPid]).size).toBe(3)
       await page.locator(`[data-session-id="${a}"] [data-slot="session-open-button"]`).click()
       await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
@@ -308,7 +321,7 @@ denied(lambda: (p.parent / 'new.csv').write_bytes(b'new'))`
           'reopen',
           `assert counter == 42
 writer.close()
-check_read_only()`
+${oldAccess}`
         )
       ).toBe(aPid)
       expect(await readFile(csv, 'utf8')).toBe('AB')
@@ -319,6 +332,24 @@ check_read_only()`
       const previousId = id
       id = await grant(page, folder, 'ro')
       expect(id).not.toBe(previousId)
+      expect(await cell(a, 'regranted', `assert counter == 42\n${oldAccess}`)).toBe(aPid)
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0)
+      if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
+        await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
+      const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
+      await differences.getByText('View differences').click()
+      await expect(differences.locator('li')).toHaveCount(1)
+      await expect(differences.locator('li')).toContainText(basename(reports))
+      await page.screenshot({ path: info.outputPath('regrant-differences.png') })
+      await files(page)
+      await page
+        .getByTestId(`granted-root-${reportsId}`)
+        .getByLabel(`Manage access for ${basename(reports)}`)
+        .click()
+      await page.getByTestId(`granted-root-remove-${reportsId}`).click()
+      await expect(page.getByTestId(`granted-root-${reportsId}`)).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(differences).toBeHidden()
       const failed = {
         stage: 'save',
         protected: true,
