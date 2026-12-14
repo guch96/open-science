@@ -52,6 +52,7 @@ import {
 import { detectManagedRuntimeMutation, protectManagedRuntimeWrites } from './managed-runtime-guard'
 import {
   NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE,
+  NotebookFolderPermissionsChangedError,
   withNotebookSandboxProcessState,
   type NotebookProcessSandbox,
   type NotebookSandboxCleanupReason,
@@ -849,6 +850,9 @@ const runShellCommand = (
         stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: error instanceof NotebookExecutionAdmissionError ? 1 : null,
+        ...(complete && error instanceof NotebookFolderPermissionsChangedError
+          ? { retryWithCurrentGrants: true, kernelDispatched: false, executionStarted: false }
+          : {}),
         ...(options.signal?.aborted ? { cancelled: true } : {}),
         ...(error instanceof NotebookExecutionAdmissionError
           ? { kernelDispatched: false, executionStarted: false, recovery: error.recovery }

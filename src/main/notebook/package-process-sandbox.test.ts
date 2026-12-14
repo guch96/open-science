@@ -102,6 +102,52 @@ describe('sandboxedPackageSpawn', () => {
     }
   )
 
+  it.each(['ready', 'changed-again', 'incomplete'] as const)(
+    'only retries a stale installer before spawn and after verified cleanup (%s)',
+    async (outcome) => {
+      const calls: string[] = []
+      let attempts = 0
+      const spawn = sandboxedPackageSpawn({
+        processSandbox: {
+          wrap: async (invocation) => {
+            attempts++
+            calls.push('prepare')
+            return {
+              ...invocation,
+              beginSpawn: () => {
+                if (attempts === 1 || outcome === 'changed-again')
+                  throw new NotebookFolderPermissionsChangedError()
+                return { started: () => calls.push('start'), notStarted: vi.fn() }
+              },
+              annotateStderr: (text) => text,
+              cleanup: async () => {
+                calls.push('cleanup')
+                return {
+                  processesTerminated: true,
+                  networkClosed: true,
+                  temporaryResourcesRemoved: outcome !== 'incomplete'
+                }
+              }
+            }
+          }
+        },
+        request: { language: 'r', packages: ['example'] },
+        runtimeRoot: process.cwd(),
+        storageRoot: process.cwd()
+      })
+      const run = spawn(process.execPath, ['-e', ''], process.env)
+      if (outcome === 'ready') await expect(run).resolves.toMatchObject({ code: 0 })
+      else await expect(run).rejects.toBeInstanceOf(NotebookFolderPermissionsChangedError)
+      expect(calls).toEqual([
+        'prepare',
+        'cleanup',
+        ...(outcome === 'incomplete'
+          ? []
+          : ['prepare', ...(outcome === 'ready' ? ['start'] : []), 'cleanup'])
+      ])
+    }
+  )
+
   it('refuses stale permissions before an installer can start', async () => {
     const cleanup = vi.fn()
     const onChild = vi.fn()
