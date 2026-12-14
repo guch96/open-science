@@ -171,6 +171,7 @@ export type NotebookRuntimeAccessAdmission = Readonly<{
 }>
 
 export interface NotebookProcessSandbox {
+  trackPriorFolderWriters?(writers: PriorNotebookFolderWriter[]): void
   recoverFolderWrites?(writers: PriorNotebookFolderWriter[]): Promise<void>
   folderAccessForKernel?(epoch: string): NotebookEnvironmentStatus['folderAccess']
   resolveWindowsRuntime?(request: {

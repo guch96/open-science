@@ -406,6 +406,8 @@ describe('NotebookNetworkSandboxOwner', () => {
       // A read-only grant under sessions does not create a writable conflict.
       await expect(service.grantRoot({ path: project, access: 'ro' })).resolves.toHaveLength(1)
       expect(upsert).toHaveBeenCalledTimes(1)
+      expect(restrictWrites).toHaveBeenCalledExactlyOnceWith(roots[0].path)
+      restrictWrites.mockClear()
 
       // Upgrading that stored grant to rw must fail before access or notebook policy changes.
       const [readOnly] = roots

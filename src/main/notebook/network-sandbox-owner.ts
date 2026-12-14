@@ -442,7 +442,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     }
   }
 
-  async recoverFolderWrites(writers: PriorNotebookFolderWriter[]): Promise<void> {
+  trackPriorFolderWriters(writers: PriorNotebookFolderWriter[]): void {
     const active = new Set(writers.map((writer) => writer.receiptId))
     for (const [id, entry] of this.liveFolderAccess) {
       if (entry.recovered && !active.has(id)) this.liveFolderAccess.delete(id)
@@ -462,7 +462,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           : undefined
       })
     }
-    await this.reconcileReadOnlyFolders()
+  }
+
+  async recoverFolderWrites(writers: PriorNotebookFolderWriter[]): Promise<void> {
+    this.trackPriorFolderWriters(writers)
+    if (writers.length) await this.reconcileReadOnlyFolders()
   }
 
   writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {

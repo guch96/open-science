@@ -73,6 +73,41 @@ const dismissMenus = async (page: Page): Promise<void> => {
   await expect(page.getByRole('menu')).toHaveCount(0)
 }
 
+test('deduplicates a Windows path alias and keeps help separate from revoke', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page, 'Folder aliases')
+  const path = await app.createTestDirectory('alias-folder')
+  await choose(page, path, 'files')
+  await page.getByRole('radio', { name: 'Read & write' }).click()
+  await page.getByTestId('grant-access-grant').dblclick()
+  await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden()
+  const grants = await roots(page)
+  expect(grants).toMatchObject([{ path, access: 'rw' }])
+  await dismissMenus(page)
+  const alias = `${path[0].toLowerCase()}${path.slice(1)}\\.\\..\\${basename(path)}`
+  await choose(page, alias, 'composer')
+  await expect(page.getByTestId('grant-access-grant')).toHaveText('Use this folder')
+  await submit(page)
+  await dismissMenus(page)
+  await openFiles(page)
+  await manageFiles(page, grants[0].id, path)
+  const help = page.getByLabel('Help for Revoke access')
+  const text = page
+    .getByRole('tooltip')
+    .filter({ hasText: 'Removes this grant from all sessions.' })
+  await help.press('Enter')
+  await expect(text).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(text).toBeHidden()
+  await help.click()
+  await expect(text).toBeVisible()
+  await page.screenshot({ path: info.outputPath('revoke-help.png') })
+  expect(await roots(page)).toEqual(grants)
+})
+
 test('retains the grant when saving fails and removes it on retry', async ({ app }, info) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
@@ -326,6 +361,11 @@ for (const inject of [false, true]) {
     let page = await app.configureFakeAgent()
     const brand = await app.captureBrandState()
     if (process.env.OPEN_SCIENCE_E2E_EXECUTABLE) expect(brand.packaged).toBe(true)
+    const path = join(
+      await app.createTestDirectory('outside'),
+      '通路包-中文目录-一百条信号学习资料-平铺版'
+    )
+    await mkdir(path)
     const pending = []
     if (inject) {
       const storageRoot = await app.isolatedDataRoot()
@@ -338,10 +378,10 @@ for (const inject of [false, true]) {
         })
         await once(child, 'exit')
         const token = owner.createOwnerToken()
-        const path = join(storageRoot, `.open-science-process-tree-terminated-${token}.proof`)
-        const proof = { path, requestPath: `${path}.request`, token }
+        const proofPath = join(storageRoot, `.open-science-process-tree-terminated-${token}.proof`)
+        const proof = { path: proofPath, requestPath: `${proofPath}.request`, token }
         await writeFile(
-          path,
+          proofPath,
           JSON.stringify({ version: 1, token, processState: 'termination-unknown' })
         )
         const intent = owner.beginSpawn(
@@ -365,11 +405,6 @@ for (const inject of [false, true]) {
       }
     }
     await createProject(page, 'Folder access')
-    const path = join(
-      await app.createTestDirectory('outside'),
-      '通路包-中文目录-一百条信号学习资料-平铺版'
-    )
-    await mkdir(path)
     const result = join(path, '结果.csv')
     await writeFile(result, 'original')
     expect(await roots(page)).toEqual([])
@@ -432,6 +467,23 @@ for (const inject of [false, true]) {
     await expect(page.getByTestId(`your-files-root-${newId}`)).toContainText('Read-only')
     expect(await roots(page)).toMatchObject([{ id: newId, access: 'ro' }])
     await dismissMenus(page)
+    if (inject) {
+      const warning =
+        'Shared access is read-only. Existing Notebooks may still create or modify files.'
+      await openFiles(page)
+      await expect(page.getByText(warning).first()).toBeVisible()
+      await page.getByText('Affected conversations', { exact: true }).first().click()
+      await expect(page.getByText('test-session', { exact: false }).first()).toBeVisible()
+      await page.screenshot({ path: info.outputPath('unverified-writer.png') })
+      page = await app.restart()
+      await expect
+        .poll(async () => (await roots(page))[0]?.writeRestriction?.unverifiedSessionIds)
+        .toEqual(['test-session'])
+      await createProject(page, 'Recover pending restriction')
+      await openComposer(page)
+      await expect(page.getByText(warning).first()).toBeVisible()
+      await dismissMenus(page)
+    }
     await openFiles(page)
     await manageFiles(page, newId, path)
     await page.getByTestId(`granted-root-allow-writes-${newId}`).click()
@@ -443,6 +495,14 @@ for (const inject of [false, true]) {
         proof.path,
         JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
       )
+    }
+    if (inject) {
+      page = await app.restart()
+      expect(await roots(page)).toMatchObject([{ id: newId, access: 'rw' }])
+      const receipts = dirname(pending[0].receipt.path)
+      await expect
+        .poll(async () => (await readdir(receipts)).filter((name) => name.includes('.active.')))
+        .toEqual([])
     }
   })
 }

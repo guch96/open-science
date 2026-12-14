@@ -3700,13 +3700,19 @@ class NotebookRuntimeService {
   private async recoverKernelProcesses(laneKey?: string): Promise<void> {
     this.kernelProcessRecoveryRunning = true
     try {
-      if (laneKey !== undefined) await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
-      else await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
-      if (laneKey === undefined) {
-        await this.options.processSandbox?.recoverFolderWrites?.(
-          this.kernelProcessLifecycle.previousFolderWriters()
-        )
+      if (laneKey !== undefined) {
+        await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
+        return
       }
+      // A Windows exit check can take several seconds per receipt. Surface possible writers
+      // while it runs, then reconcile only those whose exit could not be confirmed.
+      this.options.processSandbox?.trackPriorFolderWriters?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
+      await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      await this.options.processSandbox?.recoverFolderWrites?.(
+        this.kernelProcessLifecycle.previousFolderWriters()
+      )
     } catch (error) {
       this.runtimeLogger.warn('Notebook kernel process recovery failed', {
         lane: laneKey ?? 'global',
