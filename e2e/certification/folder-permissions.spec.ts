@@ -1,18 +1,20 @@
 import { expect, type Page } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { KernelProcessLifecycleOwner } from '../../src/main/notebook/kernel-process-lifecycle.windows-posix'
 import { createRootNotebookLane, notebookLaneKey } from '../../src/main/notebook/lane-identity'
 import { test } from '../fixtures/electron-app'
-import { createProject } from './helpers'
+import { kernelRecoveryRequest } from '../fixtures/kernel-fence.mjs'
+import { createProject, sendPrompt } from './helpers'
 
 const mode = process.env.OPEN_SCIENCE_E2E_FOLDER_PERMISSIONS
 test.skip(process.platform !== 'win32' || !mode, 'Opt-in Windows folder permission certification.')
 test.setTimeout(300_000)
 
-const roots = (page: Page) => page.evaluate(() => window.api.localFs.listGrantedRoots())
+const roots = (page: Page): Promise<import('../../src/shared/local-fs').GrantedLocalRoot[]> =>
+  page.evaluate(() => window.api.localFs.listGrantedRoots())
 
 const openFiles = async (page: Page): Promise<void> => {
   const filter = page.getByRole('button', { name: 'Filter project files' })
@@ -77,6 +79,87 @@ const dismissMenus = async (page: Page): Promise<void> => {
   }
   await expect(page.getByRole('menu')).toHaveCount(0)
 }
+
+test('keeps a live Notebook running after revocation in Windows standard mode', async ({
+  app
+}, info) => {
+  test.skip(mode !== 'standard')
+  const python = await realpath(
+    execFileSync(
+      process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
+      ['-I', '-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8', windowsHide: true }
+    ).trim()
+  )
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  const wsl = await page.evaluate(() => window.api.settings.getWsl2BashPreviewStatus())
+  const protection = await page.evaluate(() => window.api.settings.getNotebookNetworkStatus())
+  await writeFile(info.outputPath('runtime-status.json'), JSON.stringify({ wsl, protection }))
+  const runtimeId = await page.evaluate(async (path) => {
+    await window.api.runtime.registerInterpreter('python', path)
+    const runtime = (await window.api.runtime.listEnvironments()).python.find(
+      (entry) => entry.interpreterPath === path || entry.envId === path
+    )
+    if (!runtime) throw new Error('Missing Python runtime')
+    await window.api.runtime.setEnvironmentEnabled('python', runtime.envId, true)
+    await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
+    return runtime.envId
+  }, python)
+  await createProject(page, 'Live folder permissions')
+  const path = await app.createTestDirectory('shared-folder')
+  const csv = join(path, '结果.csv')
+  await choose(page, path, 'files')
+  await page.getByRole('radio', { name: 'Read & write' }).click()
+  await submit(page)
+  const [root] = await roots(page)
+  expect(root).toMatchObject({ path, access: 'rw' })
+  const bind = async (): Promise<void> =>
+    sendPrompt(
+      page,
+      `Prepare Notebook.\n${kernelRecoveryRequest}${JSON.stringify({ runtimeId })}`,
+      'Windows Notebook prepared.',
+      90_000
+    )
+  const cell = async (stage: string, code: string): Promise<void> =>
+    sendPrompt(
+      page,
+      `Check file.\n${kernelRecoveryRequest}${JSON.stringify({ stage, code })}`,
+      `Windows Notebook ${stage}:`,
+      90_000
+    )
+  await bind()
+  await cell(
+    'before',
+    `from pathlib import Path\nimport os\np = Path(${JSON.stringify(csv)})\nvalue = 41\np.write_text(str(os.getpid()))\nprint(value)`
+  )
+  const pid = await readFile(csv, 'utf8')
+  expect(pid).toMatch(/^\d+$/u)
+  await openFiles(page)
+  await manageFiles(page, root.id, path)
+  await page.getByTestId(`granted-root-remove-${root.id}`).click()
+  await expect(page.getByTestId(`granted-root-${root.id}`)).toHaveCount(0)
+  expect(await roots(page)).toEqual([])
+  await expect(
+    page.getByText('In standard mode, your system account may still allow reading and writing.')
+  ).toBeVisible()
+  await dismissMenus(page)
+  await cell(
+    'after',
+    `assert p.read_text() == str(os.getpid())\nvalue += 1\np.write_text(f'{os.getpid()}:{value}')\nprint(value)`
+  )
+  expect(await readFile(csv, 'utf8')).toBe(`${pid}:42`)
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await bind()
+  await cell(
+    'fresh',
+    `from pathlib import Path\nimport os\np = Path(${JSON.stringify(csv)})\nassert p.read_text().endswith(':42')\np.write_text(str(os.getpid()))\nprint(os.getpid())`
+  )
+  const freshPid = await readFile(csv, 'utf8')
+  expect(freshPid).toMatch(/^\d+$/u)
+  expect(freshPid).not.toBe(pid)
+  await writeFile(info.outputPath('notebook.json'), JSON.stringify({ pid, freshPid, value: 42 }))
+})
 
 for (const inject of [false, true]) {
   test(`revokes the first read-only grant ${inject ? 'with two injected unresolved receipts' : 'and synchronizes the composer across restart'}`, async ({
