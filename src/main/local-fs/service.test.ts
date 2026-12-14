@@ -306,7 +306,7 @@ describe('LocalFsService granted roots', () => {
   let outside = ''
   let store: GrantedLocalRoot[] = []
   let grantService: LocalFsService
-  let beforeGrantedRootsChange: ReturnType<typeof vi.fn<() => Promise<{ reaped: boolean } | void>>>
+  let restrictWrites: ReturnType<typeof vi.fn<(path: string) => Promise<void>>>
   let preflightGrantedRoot: ReturnType<typeof vi.fn<PreflightGrantedLocalRoot>>
   // In-memory row-level store matching the SQLite repository's contract. Plain closures, not
   // vi.fn: the afterEach restoreAllMocks (for the app.getPath spy) must not reset the stub's
@@ -337,10 +337,10 @@ describe('LocalFsService granted roots', () => {
     outside = await realpath(await mkdtemp(join(tmpdir(), 'local-fs-outside-')))
     await mkdir(join(home, 'Documents'))
     store = []
-    beforeGrantedRootsChange = vi.fn(async () => undefined)
+    restrictWrites = vi.fn(async () => undefined)
     preflightGrantedRoot = vi.fn(async () => undefined)
     vi.spyOn(app, 'getPath').mockImplementation((name: string) => (name === 'home' ? home : '/tmp'))
-    grantService = new LocalFsService(storeStub, beforeGrantedRootsChange, preflightGrantedRoot)
+    grantService = new LocalFsService(storeStub, restrictWrites, preflightGrantedRoot)
   })
 
   afterEach(async () => {
@@ -357,7 +357,7 @@ describe('LocalFsService granted roots', () => {
       () => 'rejected'
     )
     expect.soft(outcome).toBe('rejected')
-    expect.soft(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect.soft(restrictWrites).not.toHaveBeenCalled()
     expect(store).toEqual([])
   })
 
@@ -372,7 +372,7 @@ describe('LocalFsService granted roots', () => {
     })
     expect(updated[0].id).toMatch(/^[0-9a-f-]{36}$/)
     await expect(grantService.listGrantedRoots()).resolves.toEqual(updated)
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).toHaveBeenCalledExactlyOnceWith(updated[0].path)
   })
 
   it('reuses an identical grant submitted through an alias while notebook cleanup is unresolved', async () => {
@@ -380,12 +380,11 @@ describe('LocalFsService granted roots', () => {
     const alias = join(outside, 'documents-link')
     await symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const initial = await grantService.grantRoot({ path: folder, access: 'rw' })
-    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
     const persist = vi.spyOn(storeStub, 'upsertByPath')
 
     await expect(grantService.grantRoot({ path: alias, access: 'rw' })).resolves.toEqual(initial)
     expect(persist).not.toHaveBeenCalled()
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).not.toHaveBeenCalled()
   })
 
   it('preserves the requested path while preflighting the canonical grant before persistence', async () => {
@@ -411,7 +410,7 @@ describe('LocalFsService granted roots', () => {
     ).rejects.toThrow(failure.message)
 
     expect(persist).not.toHaveBeenCalled()
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).not.toHaveBeenCalled()
     expect(store).toEqual([])
   })
 
@@ -425,34 +424,31 @@ describe('LocalFsService granted roots', () => {
     ).rejects.toThrow('ACL preflight failed')
 
     expect(preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(granted.path, 'rw')
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).toHaveBeenCalledTimes(1)
     expect(store).toEqual([granted])
   })
 
-  it('does not update an existing grant when stopping active kernels fails', async () => {
+  it('checks for surviving writers when re-granting a previously revoked folder as read-only', async () => {
     const [granted] = await grantService.grantRoot({ path: join(home, 'Documents'), access: 'rw' })
-    beforeGrantedRootsChange.mockRejectedValueOnce(new Error('shutdown failed'))
-
-    await expect(
-      grantService.grantRoot({ path: join(home, 'Documents'), access: 'ro' })
-    ).rejects.toThrow('shutdown failed')
-
-    expect(store).toEqual([granted])
+    await grantService.removeGrantedRoot({ id: granted.id })
+    const [newGrant] = await grantService.grantRoot({ path: granted.path, access: 'ro' })
+    expect(newGrant.id).not.toBe(granted.id)
+    expect(restrictWrites).toHaveBeenCalledExactlyOnceWith(granted.path)
   })
 
   it('revokes a new read-only folder immediately despite unverified Notebook exits', async () => {
     const path = join(home, '通路包-示例数据与图表')
     await mkdir(path)
-    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
     const [granted] = await grantService.grantRoot({ path, access: 'ro' })
+    restrictWrites.mockClear()
 
     await expect(grantService.removeGrantedRoot({ id: granted.id })).resolves.toEqual([])
     await expect(grantService.listGrantedRoots()).resolves.toEqual([])
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).not.toHaveBeenCalled()
   })
 
   it.each(['regrant', 'setAccess'] as const)(
-    'blocks %s during incomplete cleanup and allows retry after confirmation',
+    'saves %s before restricting writers and skips repeated changes',
     async (operation) => {
       const [granted] = await grantService.grantRoot({
         path: join(home, 'Documents'),
@@ -463,23 +459,22 @@ describe('LocalFsService granted roots', () => {
           return grantService.grantRoot({ path: granted.path, access: 'ro' })
         return grantService.setGrantedRootAccess({ id: granted.id, access: 'ro' })
       }
-      beforeGrantedRootsChange.mockResolvedValueOnce({ reaped: false })
-      await expect(change()).rejects.toThrow(/cleanup is incomplete/i)
-      expect(store).toEqual([granted])
-      beforeGrantedRootsChange.mockResolvedValueOnce({ reaped: true })
+      restrictWrites.mockImplementationOnce(async () => {
+        expect(store).toEqual([{ ...granted, access: 'ro' }])
+      })
       await expect(change()).resolves.toEqual([{ ...granted, access: 'ro' }])
+      await expect(change()).resolves.toEqual([{ ...granted, access: 'ro' }])
+      expect(restrictWrites).toHaveBeenCalledExactlyOnceWith(granted.path)
+      await grantService.setGrantedRootAccess({ id: granted.id, access: 'rw' })
+      expect(restrictWrites).toHaveBeenCalledTimes(1)
     }
   )
 
   it.skipIf(process.platform === 'win32')(
-    'adds B and revokes A after Bash cleanup is unconfirmed',
+    'adds B and revokes A after a real Bash execution without shutting down Bash',
     async () => {
       const adapter = new NotebookShellProcessAdapter(process.platform)
-      let cleanupVerified = true
-      beforeGrantedRootsChange.mockImplementation(async () => {
-        const result = await adapter.shutdown()
-        return { reaped: result.reaped && cleanupVerified }
-      })
+      const shutdown = vi.spyOn(adapter, 'shutdown')
       try {
         const [a] = await grantService.grantRoot({ path: join(home, 'Documents'), access: 'rw' })
         const run = await adapter.execute({
@@ -496,23 +491,12 @@ describe('LocalFsService granted roots', () => {
           grantedRoots: await grantService.listGrantedRoots()
         })
         expect(run).toMatchObject({ exitCode: 0, stdout: 'grant-regression' })
-        cleanupVerified = false
-        // Simulate an unconfirmed shutdown receipt after a real Bash execution.
-        await expect(beforeGrantedRootsChange()).resolves.toEqual({ reaped: false })
-        beforeGrantedRootsChange.mockClear()
         const roots = await grantService.grantRoot({ path: outside, access: 'ro' })
         expect(roots).toHaveLength(2)
-        expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
-        await expect(grantService.grantRoot({ path: a.path, access: 'ro' })).rejects.toThrow(
-          /cleanup is incomplete/i
-        )
-        await expect(grantService.setGrantedRootAccess({ id: a.id, access: 'ro' })).rejects.toThrow(
-          /cleanup is incomplete/i
-        )
-        beforeGrantedRootsChange.mockClear()
+        await grantService.setGrantedRootAccess({ id: a.id, access: 'ro' })
         await grantService.removeGrantedRoot({ id: a.id })
         expect(await grantService.listGrantedRoots()).toEqual([roots[1]])
-        expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+        expect(shutdown).not.toHaveBeenCalled()
       } finally {
         expect(await adapter.shutdown()).toEqual({ reaped: true })
       }
@@ -540,7 +524,6 @@ describe('LocalFsService granted roots', () => {
     vi.mocked(stat).mockClear()
     const first = grantService.grantRoot({ path: folder, access: 'rw' })
     await started
-    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
     const second = grantService.grantRoot({ path: alias, access: 'ro' }).then(
       () => 'accepted',
       (error: Error) => error.message
@@ -553,8 +536,8 @@ describe('LocalFsService granted roots', () => {
       release()
     }
     const [granted] = await first
-    expect(await second).toMatch(/cleanup is incomplete/i)
-    expect(store).toEqual([granted])
+    expect(await second).toBe('accepted')
+    expect(store).toEqual([{ ...granted, access: 'ro' }])
     expect(granted.access).toBe('rw')
   })
 
@@ -588,7 +571,7 @@ describe('LocalFsService granted roots', () => {
     vi.mocked(realpath).mockResolvedValueOnce(home)
 
     await expect(grantService.grantRoot({ path: candidate, access: 'ro' })).rejects.toThrow(/root/i)
-    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+    expect(restrictWrites).not.toHaveBeenCalled()
     expect(store).toEqual([])
   })
 

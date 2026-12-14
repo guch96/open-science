@@ -432,6 +432,59 @@ console.log(JSON.stringify(result))
     }
   )
 
+  it('refreshes a queued Shell command even when its request still has the old grants', async () => {
+    let revision = 1
+    const launches: number[] = []
+    adapter = new NotebookShellProcessAdapter(process.platform, {
+      wrap: async (invocation) => {
+        const atLaunch = revision
+        launches.push(atLaunch)
+        const launch = windows
+          ? windowsSupervisedLaunch({
+              command: invocation.commandText,
+              executable: invocation.executable,
+              args: [...invocation.args],
+              cwd: invocation.cwd,
+              hostPath: join(
+                process.cwd(),
+                'packages/notebook-network-sandbox/vendor/windows',
+                process.arch,
+                'notebook-appcontainer-host.exe'
+              ),
+              ownershipRoot: invocation.cwd,
+              gatewayPort: 49700,
+              gatewayCredentials: { username: 'unused', password: 'unused' },
+              env: invocation.env,
+              windowsShellControlPipe: invocation.windowsShellControlPipe
+            })
+          : { argv: [invocation.executable, ...invocation.args], env: invocation.env }
+        const { argv, ...spawnOptions } = launch
+        return {
+          ...spawnOptions,
+          executable: argv[0]!,
+          args: argv.slice(1),
+          folderPermissionsCurrent: () => atLaunch === revision,
+          annotateStderr: (stderr) => stderr,
+          cleanup: async (_, outcome) => ({
+            ...outcome,
+            networkClosed: true,
+            temporaryResourcesRemoved: true
+          })
+        }
+      }
+    })
+    const old = [{ id: 'X', name: 'X', path: join(root, 'X'), access: 'rw' as const }]
+    const cell = request(command('printf ready', '[Console]::Write("ready")'))
+    const queued = await adapter.prepare({ ...cell, grantedRoots: old })
+    const first = await adapter.execute({ ...cell, grantedRoots: old })
+    expect(first, first.stderr).toMatchObject({ stdout: 'ready' })
+    revision++
+    expect(await queued.execute()).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2])
+    expect(await adapter.execute({ ...cell, grantedRoots: [] })).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2])
+  }, 30_000)
+
   it.each(['approve', 'cancel'] as const)(
     'keeps Shell approval time outside the deadline and handles %s after client completion',
     async (decision) => {

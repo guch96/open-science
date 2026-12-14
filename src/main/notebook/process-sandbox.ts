@@ -1,4 +1,7 @@
-import type { RequestNotebookNetworkAccessResult } from '../../shared/notebook'
+import type {
+  NotebookEnvironmentStatus,
+  RequestNotebookNetworkAccessResult
+} from '../../shared/notebook'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import type { WindowsNotebookRuntime } from './windows-notebook-runtime'
 
@@ -111,6 +114,8 @@ export type NotebookSandboxedSpawn = Readonly<{
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<NotebookSandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
+  /** A persistent Shell must check its actual launch grants before accepting another command. */
+  folderPermissionsCurrent?: () => boolean
   beginExecution?: (request?: {
     commandText: string
     executionReference?: string
@@ -158,6 +163,7 @@ export type NotebookRuntimeAccessAdmission = Readonly<{
 }>
 
 export interface NotebookProcessSandbox {
+  folderAccessForKernel?(epoch: string): NotebookEnvironmentStatus['folderAccess']
   resolveWindowsRuntime?(request: {
     runtime: 'repl' | 'bash'
     binding?: ShellRuntimeBinding
