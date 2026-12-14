@@ -10,7 +10,7 @@ import {
   createInitialGrantedFoldersState,
   useGrantedFoldersStore
 } from '@/stores/granted-folders-store'
-import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
+import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAccessDialog'
 
 // Radix DropdownMenu calls pointer-capture APIs that jsdom does not implement. Replace with a
 // flat render so the drive menu's content is always visible in the DOM and items fire onSelect
@@ -109,7 +109,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const renderDialog = (onGranted?: (root: GrantedLocalRoot) => void): void => {
+const renderDialog = (onGranted?: (result: FolderGrantResult) => void): void => {
   act(() => {
     root.render(
       <GrantFolderAccessDialog open onOpenChange={() => undefined} onGranted={onGranted} />
@@ -124,19 +124,8 @@ const click = async (element: Element | null | undefined): Promise<void> => {
   })
 }
 
-const confirmGrant = async (): Promise<void> => {
-  const confirmation = document.body.querySelector(
-    '[data-testid="grant-folder-access-confirmation"]'
-  )
-  await click(confirmation?.querySelector('button:last-of-type'))
-}
-
-const cancelGrant = async (): Promise<void> => {
-  const confirmation = document.body.querySelector(
-    '[data-testid="grant-folder-access-confirmation"]'
-  )
-  await click(confirmation?.querySelector('button:first-of-type'))
-}
+const submitButton = (): HTMLButtonElement =>
+  document.body.querySelector<HTMLButtonElement>('[data-testid="grant-access-grant"]')!
 
 // Finds a crumb by exact label; CSS selectors can't express the Windows "C:\" label's backslash.
 const crumb = (label: string): Element | undefined =>
@@ -564,7 +553,6 @@ describe('GrantFolderAccessDialog', () => {
 
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
 
     expect(document.body.textContent).toContain('Folder access could not be updated.')
     expect(document.body.textContent).toContain('Directory is outside the granted scope.')
@@ -584,7 +572,6 @@ describe('GrantFolderAccessDialog', () => {
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     expect(document.body.textContent).toContain('No subfolders.')
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
 
     expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'ro' })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
@@ -605,7 +592,6 @@ describe('GrantFolderAccessDialog', () => {
       await flush()
       await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
       await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-      await confirmGrant()
 
       expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
         'Folder access could not be updated.'
@@ -614,19 +600,51 @@ describe('GrantFolderAccessDialog', () => {
     }
   )
 
-  it('keeps the selected folder unchanged when confirmation is cancelled', async () => {
+  it('keeps the selected folder unchanged when the user cancels', async () => {
     renderDialog()
     await flush()
 
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
-    await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    expect(
-      document.body.querySelector('[data-testid="grant-folder-access-confirmation"]')?.textContent
-    ).toContain('Changing Notebook file access will stop active Notebook kernels. Continue?')
-    await cancelGrant()
+    await click(document.body.querySelector('[role="radio"][value="rw"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-cancel"]'))
 
     expect(grantRoot).not.toHaveBeenCalled()
-    expect(document.body.querySelector('[data-testid="grant-access-grant"]')).not.toBeNull()
+  })
+
+  it('submits a first read-only grant in one step and explains its scope', async () => {
+    renderDialog()
+    await flush()
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    expect(submitButton().textContent).toBe('Grant read-only access')
+    expect(document.body.textContent).toContain('All Sessions share this permission.')
+    await click(submitButton())
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: grantedRoot.path, access: 'ro' })
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
+  })
+
+  it('uses existing rights, resets new folders to read-only, and reuses the original grant', async () => {
+    const existing = { ...grantedRoot, access: 'rw' as const }
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([existing])
+    const onGranted = vi.fn()
+    renderDialog(onGranted)
+    await flush()
+
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    expect(submitButton().textContent).toBe('Use this folder')
+    expect(document.body.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe(
+      'Read & write'
+    )
+    await click(document.body.querySelector('[role="radio"][value="ro"]'))
+    expect(submitButton().textContent).toBe('Change to read-only')
+    await click(document.body.querySelector('[role="radio"][value="rw"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-crumb-home"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Library"]'))
+    expect(submitButton().textContent).toBe('Grant read-only access')
+    await click(document.body.querySelector('[data-testid="grant-access-crumb-home"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    await click(submitButton())
+    expect(grantRoot).not.toHaveBeenCalled()
+    expect(onGranted).toHaveBeenCalledExactlyOnceWith({ root: existing, action: 'selected' })
   })
 
   it('submits one grant and disables actions when Grant is clicked twice before it settles', async () => {
@@ -646,21 +664,10 @@ describe('GrantFolderAccessDialog', () => {
       grantButton?.click()
       await Promise.resolve()
     })
-    const confirmation = document.body.querySelector(
-      '[data-testid="grant-folder-access-confirmation"]'
-    )
-    const confirmButton = confirmation?.querySelector<HTMLButtonElement>('button:last-of-type')
-    await act(async () => {
-      confirmButton?.click()
-      confirmButton?.click()
-      await Promise.resolve()
-    })
-
     expect(grantRoot).toHaveBeenCalledTimes(1)
     expect(grantButton?.disabled).toBe(true)
     expect(cancelButton?.disabled).toBe(true)
-    expect(confirmButton?.disabled).toBe(true)
-    expect(confirmation?.textContent).toContain('Working…')
+    expect(grantButton?.textContent).toBe('Granting…')
 
     await act(async () => {
       resolveGrant([grantedRoot])
@@ -681,7 +688,6 @@ describe('GrantFolderAccessDialog', () => {
 
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
 
     act(() => {
       root.render(
@@ -716,7 +722,6 @@ describe('GrantFolderAccessDialog', () => {
 
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
     listDir.mockClear()
 
     await click(document.body.querySelector('[data-testid="grant-access-crumb-home"]'))
@@ -750,7 +755,6 @@ describe('GrantFolderAccessDialog', () => {
 
     await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
 
     const outside = document.createElement('div')
     document.body.appendChild(outside)
@@ -793,12 +797,13 @@ describe('GrantFolderAccessDialog', () => {
     expect(grantButton?.className).toContain('hover:bg-primary/90')
     // Switch to read & write before granting.
     await click(document.body.querySelector('[role="radio"][aria-checked="false"]'))
+    expect(grantButton?.textContent).toBe('Grant read & write access')
+    expect(document.body.textContent).toContain('Allows creating, editing, and deleting files.')
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await confirmGrant()
 
     expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'rw' })
     expect(onOpenChange).toHaveBeenCalledWith(false)
-    expect(onGranted).toHaveBeenCalledWith(grantedRoot)
+    expect(onGranted).toHaveBeenCalledWith({ root: grantedRoot, action: 'added' })
     expect(useGrantedFoldersStore.getState().roots).toEqual([grantedRoot])
   })
 
@@ -874,6 +879,24 @@ it('retries dialog initialization and lists Home', async () => {
   await flush()
   expect(listDir).toHaveBeenCalledWith(HOME)
   expect(document.body.textContent).not.toContain('Roots unavailable')
+})
+
+it('waits for existing rights and retries a failed lookup before offering a grant', async () => {
+  vi.mocked(window.api.localFs.listGrantedRoots)
+    .mockRejectedValueOnce(new Error('Permissions unavailable'))
+    .mockResolvedValue([grantedRoot])
+  renderDialog()
+  await flush()
+  expect(document.body.textContent).toContain('Permissions unavailable')
+  expect(submitButton().disabled).toBe(true)
+  await click(
+    Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Retry')
+  )
+  await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+  expect(submitButton().textContent).toBe('Use this folder')
+  await click(document.body.querySelector('[role="radio"][value="rw"]'))
+  expect(submitButton().textContent).toBe('Change to read & write')
+  expect(grantRoot).not.toHaveBeenCalled()
 })
 
 it('disables granting while the current directory has not finished loading', async () => {

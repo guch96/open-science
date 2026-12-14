@@ -20,6 +20,7 @@ import type {
 } from '../../shared/local-fs'
 import {
   LOCAL_DIR_ENTRY_CAP,
+  sameLocalDirectory,
   sortLocalEntries,
   validateGrantCandidate,
   validateLocalPath
@@ -199,9 +200,15 @@ export class LocalFsService {
     await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
       const roots = await store.list()
-      if (roots.some((root) => root.path === resolvedPath))
+      const existing = roots.find((root) =>
+        sameLocalDirectory(root.path, resolvedPath, process.platform)
+      )
+      if (existing?.access === request.access) return roots
+      if (existing) {
         await this.ensureGrantedRootsChangeAllowed()
-      // New paths only add authority; existing paths still require verified cleanup before upsert.
+        await store.setAccess(existing.id, request.access)
+        return store.list()
+      }
       await store.upsertByPath({
         id: randomUUID(),
         path: resolvedPath,

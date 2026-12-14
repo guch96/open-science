@@ -330,6 +330,21 @@ describe('ComposerYourFilesMenu', () => {
     expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
   })
 
+  it('locates the selected folder without granting the same permission again', async () => {
+    listDir.mockResolvedValueOnce({
+      resolvedPath: '/Users/roxi',
+      entries: [entry('data', true)],
+      truncated: false
+    })
+    renderMenu()
+    await click(container.querySelector('[data-testid="your-files-grant-folder"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-folder-data"]'))
+    await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
+    expect(container.textContent).toContain('study.csv')
+    expect(container.textContent).not.toContain('Granted access')
+    expect(window.api.localFs.grantRoot).not.toHaveBeenCalled()
+  })
+
   it('marks a sent file with a green check and ignores repeat clicks', async () => {
     const onInsertFileReference = renderMenu()
 

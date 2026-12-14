@@ -375,6 +375,19 @@ describe('LocalFsService granted roots', () => {
     expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
   })
 
+  it('reuses an identical grant submitted through an alias while notebook cleanup is unresolved', async () => {
+    const folder = join(home, 'Documents')
+    const alias = join(outside, 'documents-link')
+    await symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const initial = await grantService.grantRoot({ path: folder, access: 'rw' })
+    beforeGrantedRootsChange.mockResolvedValue({ reaped: false })
+    const persist = vi.spyOn(storeStub, 'upsertByPath')
+
+    await expect(grantService.grantRoot({ path: alias, access: 'rw' })).resolves.toEqual(initial)
+    expect(persist).not.toHaveBeenCalled()
+    expect(beforeGrantedRootsChange).not.toHaveBeenCalled()
+  })
+
   it('preserves the requested path while preflighting the canonical grant before persistence', async () => {
     const folder = join(home, 'Documents')
     const alias = join(outside, 'documents-link')

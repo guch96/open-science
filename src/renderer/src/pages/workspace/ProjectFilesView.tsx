@@ -28,7 +28,11 @@ import type { ProjectFilesFilterPreference } from '../../../../shared/settings'
 
 import { createPreviewFileItem } from './preview-file-item'
 import { FileBrowserModal } from '../settings/FileBrowserModal'
-import { GrantFolderAccessDialog } from './GrantFolderAccessDialog'
+import {
+  GrantFolderAccessDialog,
+  FolderGrantFeedback,
+  type FolderGrantResult
+} from './GrantFolderAccessDialog'
 import { LocalFileBrowser } from './LocalFileBrowser'
 import {
   useProjectFilePreviewReader,
@@ -348,6 +352,7 @@ const ProjectFilesViewContent = ({
   // Granted folder the local browser is scoped to; undefined means the machine itself.
   const [selectedLocalRootId, setSelectedLocalRootId] = useState<string | undefined>(undefined)
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
+  const [folderGrant, setFolderGrant] = useState<FolderGrantResult>()
   const [grantedRootMutationError, setGrantedRootMutationError] =
     useState<GrantedRootMutationError>()
 
@@ -527,6 +532,9 @@ const ProjectFilesViewContent = ({
 
   return (
     <div data-testid="files-view" className="flex h-full min-h-0 w-full flex-col bg-bg-10">
+      {isLocalMode && folderGrant && selectedLocalRoot?.id === folderGrant.root.id ? (
+        <FolderGrantFeedback result={folderGrant} onDismiss={() => setFolderGrant(undefined)} />
+      ) : null}
       {grantedRootMutationError ? (
         <div
           className="m-2 shrink-0 max-h-[40%] overflow-y-auto"
@@ -878,7 +886,10 @@ const ProjectFilesViewContent = ({
       <GrantFolderAccessDialog
         open={grantDialogOpen}
         onOpenChange={setGrantDialogOpen}
-        onGranted={handleSelectGrantedRoot}
+        onGranted={(result) => {
+          setFolderGrant(result)
+          handleSelectGrantedRoot(result.root)
+        }}
       />
     </div>
   )
