@@ -14,7 +14,8 @@ export async function exerciseKernelRecovery(client, prompt, toolResult) {
       name,
       await client.callTool({ name, arguments: args }, undefined, {
         timeout: input.protected ? 240_000 : 90_000
-      })
+      }),
+      { allowToolError: input.expectFailure === true }
     )
   const language = input.language ?? 'python'
   if (input.runtimeId) {
@@ -31,7 +32,7 @@ export async function exerciseKernelRecovery(client, prompt, toolResult) {
     code: input.code,
     cellId: input.stage
   })
-  if (run.status !== 'completed')
+  if (run.status !== (input.expectFailure ? 'failed' : 'completed'))
     throw new Error(`Windows Notebook execution failed: ${JSON.stringify(run)}`)
   return `Windows Notebook ${input.stage}: ${JSON.stringify(run)}`
 }

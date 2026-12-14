@@ -250,6 +250,65 @@ check_read_only()`
       expect(await readFile(csv, 'utf8')).toBe('AB')
       expect((await readdir(folder)).sort()).toEqual(['replacement.tmp', 'target.csv', '结果.csv'])
       expect(await readFile(witness, 'utf8')).toBe('outside')
+
+      // A retained read-only Notebook can restore the shared grant, then explicitly upgrade it.
+      await files(page)
+      await page.getByTestId('add-local-folder').click()
+      const crumb = page.getByTestId('grant-access-crumb-current')
+      await expect(
+        page.getByText("Your home folder itself can't be granted", { exact: false })
+      ).toBeVisible()
+      await crumb.click()
+      const input = page.getByRole('textbox', { name: 'Folder path' })
+      await input.fill(folder)
+      await input.press('Enter')
+      await expect(crumb).toHaveText(basename(folder))
+      await page.getByTestId('grant-access-grant').click()
+      await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden()
+      const [regranted] = await page.evaluate(() => window.api.localFs.listGrantedRoots())
+      expect(regranted).toMatchObject({ path: folder, access: 'ro' })
+      expect(regranted.id).not.toBe(id)
+      const failed = {
+        stage: 'save',
+        protected: true,
+        expectFailure: true,
+        code: "p.open('ab').close()"
+      }
+      await sendPrompt(
+        page,
+        `Save file.\n${kernelRecoveryRequest}${JSON.stringify(failed)}`,
+        'Windows Notebook save:',
+        270_000
+      )
+      if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
+        await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
+      const notice = page
+        .getByTestId('notebook-folder-access-notice')
+        .filter({ visible: true })
+        .first()
+      await expect(notice).toContainText('结果.csv')
+      await notice.getByRole('button', { name: 'Grant folder access' }).click()
+      await expect(crumb).toHaveText(basename(folder))
+      await page.getByRole('radio', { name: 'Read & write' }).click()
+      await page.getByTestId('grant-access-grant').click()
+      await expect(notice).toContainText('Shared access now allows reading and writing.')
+      await page.screenshot({ path: info.outputPath('upgrade.png') })
+      expect(await page.evaluate(() => window.api.localFs.listGrantedRoots())).toMatchObject([
+        { id: regranted.id, access: 'rw' }
+      ])
+      expect(await cell(a, 'unchanged', 'check_read_only()')).toBe(aPid)
+      const saves = (await app.readNotebookFixtureRuns(projectId, a)).filter(
+        (entry) => entry.cellId === 'save'
+      )
+      expect(saves).toMatchObject([{ status: 'failed' }])
+      const d = await fresh('D')
+      const dPid = await cell(
+        d,
+        'writable',
+        `${probe(csv)}\nassert p.read_bytes() == b'AB'\np.write_bytes(b'ABC')`
+      )
+      expect([aPid, bPid, cPid]).not.toContain(dPid)
+      expect(await readFile(csv, 'utf8')).toBe('ABC')
     },
     async () => {
       if (!installed) return

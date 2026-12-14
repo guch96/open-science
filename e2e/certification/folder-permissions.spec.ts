@@ -170,7 +170,7 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
     await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
     return runtime.envId
   }, python)
-  await createProject(page, 'Live folder permissions')
+  const projectId = await createProject(page, 'Live folder permissions')
   const path = await app.createTestDirectory('shared-folder')
   const csv = join(path, '结果.csv')
   await choose(page, path, 'files')
@@ -199,6 +199,8 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
   )
   const pid = await readFile(csv, 'utf8')
   expect(pid).toMatch(/^\d+$/u)
+  const session = page.getByTestId('workspace-file-drop-zone')
+  const firstSession = (await session.getAttribute('data-session-id'))!
   await openFiles(page)
   await manageFiles(page, root.id, path)
   await page.getByTestId(`granted-root-remove-${root.id}`).click()
@@ -208,6 +210,13 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
     page.getByText('In standard mode, your system account may still allow reading and writing.')
   ).toBeVisible()
   await dismissMenus(page)
+  await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
+  const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
+  await differences.getByText('View differences').click({ timeout: 15_000 })
+  await expect(differences).toContainText('Shared access is now No access.')
+  const restart = differences.getByRole('button', { name: 'Restart this Notebook…' })
+  await restart.click()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await cell(
     'after',
     `assert p.read_text() == str(os.getpid())\nvalue += 1\np.write_text(f'{os.getpid()}:{value}')\nprint(value)`
@@ -222,7 +231,33 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
   const freshPid = await readFile(csv, 'utf8')
   expect(freshPid).toMatch(/^\d+$/u)
   expect(freshPid).not.toBe(pid)
-  await writeFile(info.outputPath('notebook.json'), JSON.stringify({ pid, freshPid, value: 42 }))
+  const secondSession = (await session.getAttribute('data-session-id'))!
+  const switchTo = async (id: string): Promise<void> => {
+    await page.locator(`[data-session-id="${id}"] [data-slot="session-open-button"]`).click()
+    await expect(session).toHaveAttribute('data-session-id', id)
+  }
+  await switchTo(firstSession)
+  if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
+    await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
+  await expect(differences).toBeVisible()
+  if (!(await restart.isVisible())) await differences.getByText('View differences').click()
+  await restart.click()
+  await page.screenshot({ path: info.outputPath('restart-confirmation.png') })
+  await page.getByRole('button', { name: 'Restart this Notebook', exact: true }).click()
+  await expect(differences).toBeHidden({ timeout: 30_000 })
+  await cell('restarted', `import os\nassert 'value' not in globals()\nprint(os.getpid())`)
+  const history = await app.readNotebookFixtureRuns(projectId, firstSession)
+  expect(history.find((run) => run.cellId === 'after')?.text.stdout.trim()).toBe('42')
+  const replacement = history.find((run) => run.cellId === 'restarted')?.text.stdout.trim()
+  expect(replacement).toMatch(/^\d+$/u)
+  expect(replacement).not.toBe(pid)
+  await switchTo(secondSession)
+  await cell('untouched', `assert p.read_text() == str(os.getpid())\nprint(os.getpid())`)
+  expect(await readFile(csv, 'utf8')).toBe(freshPid)
+  await writeFile(
+    info.outputPath('notebook.json'),
+    JSON.stringify({ pid, freshPid, replacement, value: 42 })
+  )
 
   const receipts = join(await app.isolatedDataRoot(), 'runtime', 'kernel-processes')
   const countReceipts = async (): Promise<number> =>
