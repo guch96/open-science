@@ -233,7 +233,6 @@ export class LocalFsService {
   async removeGrantedRoot(request: RemoveGrantedLocalRootRequest): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     return this.changeGrantedRoots(async () => {
-      await this.ensureGrantedRootsChangeAllowed()
       await store.remove(request.id)
       return store.list()
     })
