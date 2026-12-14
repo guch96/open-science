@@ -26,6 +26,7 @@ import type { NotebookNetworkSettings } from '../../shared/notebook-network-sett
 import { flushLogs, initLogger, type Logger } from '@aipoch/diagnostics/node'
 import type {
   NotebookSandboxCleanupReason,
+  NotebookSandboxedSpawn,
   NotebookSandboxProcessOutcome,
   NotebookSandboxInvocation
 } from './process-sandbox'
@@ -820,6 +821,47 @@ describe('NotebookNetworkSandboxOwner', () => {
     await owner.dispose()
   })
 
+  it('reconciles a child after its parent becomes read-only, even if recovery races an update', async () => {
+    const parent: GrantedLocalRoot = { id: 'p', name: 'p', path: 'D:\\data', access: 'rw' }
+    const child: GrantedLocalRoot = { id: 'c', name: 'c', path: 'D:\\data\\child', access: 'ro' }
+    let revision = 0
+    const read = vi
+      .fn(async () => [child, parent])
+      .mockImplementationOnce(async () => {
+        revision++
+        return [child, parent]
+      })
+    const restrict = backend.restrictWindowsFolderWrites
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getGrantedLocalRoots: read,
+      grantedRootsRevision: () => revision,
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      await owner.recoverFolderWrites([
+        { receiptId: 'A', sessionId: 'old', paths: [child.path, parent.path], proofToken: 'proof' }
+      ])
+      expect(restrict).toHaveBeenCalledExactlyOnceWith('proof', child.path)
+      parent.access = 'ro'
+      await owner.restrictFolderWrites(parent.path)
+      expect(restrict.mock.calls).toEqual([
+        ['proof', child.path],
+        ['proof', parent.path],
+        ['proof', child.path]
+      ])
+      expect(owner.writeRestriction(child.path)?.unverifiedSessionIds).toEqual([])
+    } finally {
+      await owner.dispose()
+    }
+  })
+
   it('recovers only surviving writers of current read-only folders and retries only unconfirmed restrictions', async () => {
     const path = 'D:\\data'
     const root: GrantedLocalRoot = { id: 'x', name: 'x', path, access: 'ro' }
@@ -879,7 +921,7 @@ describe('NotebookNetworkSandboxOwner', () => {
       persistAlwaysAllow: vi.fn(),
       requestDecision: vi.fn()
     })
-    const launch = async (kernelEpochId: string) => {
+    const launch = async (kernelEpochId: string): Promise<NotebookSandboxedSpawn> => {
       const prepared = await owner.wrap({
         executable: 'python.exe',
         args: [],

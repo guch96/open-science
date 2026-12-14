@@ -498,8 +498,18 @@ class KernelProcessLifecycleOwner {
         typeof writes?.sessionId !== 'string' ||
         !Array.isArray(writes.paths) ||
         !writes.paths.every((path) => typeof path === 'string')
-      )
+      ) {
+        let sessionId = ''
+        try {
+          const lane: unknown = JSON.parse(record.laneKey)
+          if (Array.isArray(lane) && typeof lane[1] === 'string') sessionId = lane[1]
+        } catch {
+          sessionId = ''
+        }
+        writers.push({ receiptId: record.receiptId, sessionId, paths: [], unknown: true })
         continue
+      }
+      if (!writes.paths.length) continue
       writers.push({
         sessionId: writes.sessionId,
         paths: writes.paths,

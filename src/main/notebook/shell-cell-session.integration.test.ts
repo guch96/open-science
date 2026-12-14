@@ -22,6 +22,7 @@ import { shellNpmPaths } from './shell-npm-environment'
 import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
 import { healthyNotebookExecutionAdmission } from './memory-policy.test-support'
+import { NotebookFolderPermissionsChangedError } from './process-sandbox'
 
 // Exercise the native platform interpreter through the actual adapter and cleanup owner.
 describe('persistent platform shell cells', () => {
@@ -434,6 +435,7 @@ console.log(JSON.stringify(result))
 
   it('refreshes a queued Shell command even when its request still has the old grants', async () => {
     let revision = 1
+    let changeAt: 'spawn' | 'dispatch' | undefined
     const launches: number[] = []
     adapter = new NotebookShellProcessAdapter(process.platform, {
       wrap: async (invocation) => {
@@ -463,6 +465,21 @@ console.log(JSON.stringify(result))
           ...spawnOptions,
           executable: argv[0]!,
           args: argv.slice(1),
+          beginSpawn: () => {
+            if (changeAt === 'spawn') {
+              changeAt = undefined
+              revision++
+              throw new NotebookFolderPermissionsChangedError()
+            }
+            return { started: () => undefined, notStarted: () => undefined }
+          },
+          beginExecution: () => {
+            if (changeAt === 'dispatch') {
+              changeAt = undefined
+              revision++
+            }
+            return () => undefined
+          },
           folderPermissionsCurrent: () => atLaunch === revision,
           annotateStderr: (stderr) => stderr,
           cleanup: async (_, outcome) => ({
@@ -483,6 +500,13 @@ console.log(JSON.stringify(result))
     expect(launches).toEqual([1, 2])
     expect(await adapter.execute({ ...cell, grantedRoots: [] })).toMatchObject({ stdout: 'ready' })
     expect(launches).toEqual([1, 2])
+    changeAt = 'dispatch'
+    expect(await adapter.execute(cell)).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2, 3])
+    revision++
+    changeAt = 'spawn'
+    expect(await adapter.execute(cell)).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2, 3, 4, 5])
   }, 30_000)
 
   it.each(['approve', 'cancel'] as const)(

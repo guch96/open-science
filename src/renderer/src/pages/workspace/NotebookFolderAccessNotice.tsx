@@ -1,8 +1,13 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
-import { parentLocalPath, sameLocalDirectory } from '../../../../shared/local-fs'
+import {
+  effectiveLocalRoot,
+  parentLocalPath,
+  sameLocalDirectory
+} from '../../../../shared/local-fs'
+import { NotebookFolderContext } from './notebook-folder-context'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { useNotebookNetworkStatus } from '../settings/use-notebook-network-status'
 import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAccessDialog'
@@ -22,6 +27,7 @@ const FolderAccessAction = ({
     state.roots.find((item) => item.id === result?.root.id)
   )
   const status = useNotebookNetworkStatus()
+  const access = useContext(NotebookFolderContext)
   if (status.kind !== 'ready') return null
   const platform = window.api.platform
   const granted =
@@ -31,6 +37,9 @@ const FolderAccessAction = ({
       sameLocalDirectory(current.path, parentLocalPath(path, platform), platform))
   const alreadyWritable = granted && result.action === 'selected' && current.access === 'rw'
   const updated = granted && result.action !== 'selected'
+  const actual = access?.restricted
+    ? effectiveLocalRoot(path, access.roots, platform)?.access
+    : undefined
   let message = t(
     'File access failed. System permissions or Notebook protection may be responsible.'
   )
@@ -39,7 +48,12 @@ const FolderAccessAction = ({
       'This folder already allows reading and writing. Check the Notebook environment, system permissions and file path.'
     )
   } else if (updated) {
-    if (shell) message = t('Folder access was updated. Run the command again when you are ready.')
+    if (shell || (actual === 'rw' && current.access === 'rw'))
+      message = t('Folder access was updated. Run the command again when you are ready.')
+    else if (actual === 'ro' && current.access === 'rw')
+      message = t(
+        'Shared access now allows reading and writing. This Notebook still has read-only access. Use a new Session or restart this Notebook after computation finishes.'
+      )
     else if (current.access === 'rw' && result.action === 'updated') {
       message = t(
         'Shared access now allows reading and writing. This Notebook may still have read-only access. Use a new Session or restart this Notebook after computation finishes.'

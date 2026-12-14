@@ -18,6 +18,8 @@ export type NotebookShellResult = {
   // Private evidence from the command deadline and process owner.
   timedOut?: true
   ownedTreeReaped?: boolean
+  /** Set only when the command was never delivered and the old sandbox was cleaned. */
+  retryWithCurrentGrants?: true
   runtimeStatus?: 'unavailable'
   recovery?: NotebookExecutionRecovery
   errorCode?:

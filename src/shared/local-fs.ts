@@ -263,21 +263,22 @@ export const sameLocalDirectory = (a: string, b: string, platform: string): bool
   return left.replace(/\//g, '\\').toLowerCase() === right.replace(/\//g, '\\').toLowerCase()
 }
 
-// Combine independently granted canonical paths. A read-only child cannot cancel a writable
-// parent. Among equal grants prefer the closest source so the UI can name it.
+const directoryPrefix = (value: string, platform: string): string => {
+  const normalized = platform === 'win32' ? value.toLowerCase().replace(/\\/g, '/') : value
+  return normalized.replace(/\/+$/, '') + '/'
+}
+
+export const localDirectoryContains = (parent: string, path: string, platform: string): boolean =>
+  directoryPrefix(path, platform).startsWith(directoryPrefix(parent, platform))
+
 export const effectiveLocalRoot = (
   path: string,
   roots: readonly GrantedLocalRoot[],
   platform: string
 ): GrantedLocalRoot | undefined => {
-  const normalize = (value: string): string => {
-    const normalized = platform === 'win32' ? value.toLowerCase().replace(/\\/g, '/') : value
-    return normalized.replace(/\/+$/, '') + '/'
-  }
-  const target = normalize(path)
   let best: GrantedLocalRoot | undefined
   for (const root of roots) {
-    if (!target.startsWith(normalize(root.path))) continue
+    if (!localDirectoryContains(root.path, path, platform)) continue
     if (
       !best ||
       (best.access !== root.access ? root.access === 'rw' : root.path.length > best.path.length)
