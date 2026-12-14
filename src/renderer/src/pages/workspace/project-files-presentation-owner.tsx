@@ -568,6 +568,11 @@ const ProjectFilesFilterMenu = ({
       open={menuOpen}
       onOpenChange={(open) => {
         if (!open) actions.clear()
+        else if (window.api?.localFs)
+          void useGrantedFoldersStore
+            .getState()
+            .refresh()
+            .catch(() => undefined)
         setMenuOpen(open)
       }}
     >

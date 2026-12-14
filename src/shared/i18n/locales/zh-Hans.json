@@ -1638,6 +1638,8 @@
     "Directory": "目录",
     "Directory contents": "目录内容",
     "Folder access could not be updated.": "无法更新文件夹访问权限。",
+    "Folder permissions changed. Review the current settings.": "此文件夹的权限已更新，请查看当前设置。",
+    "Could not confirm the latest folder permissions.": "暂时无法确认最新的文件夹权限。",
     "Directory path": "目录路径",
     "Disable after current work": "当前工作完成后禁用",
     "Disable {{label}}?": "要禁用 {{label}} 吗？",

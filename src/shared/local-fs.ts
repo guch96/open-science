@@ -64,9 +64,20 @@ export type GrantedLocalRootAccess = 'ro' | 'rw'
 
 // IPC request shapes for the granted-root channels (local-fs:*); shared so preload, main, and the
 // renderer agree on the payloads.
-export type GrantLocalRootRequest = { path: string; access: GrantedLocalRootAccess }
-export type SetGrantedLocalRootAccessRequest = { id: string; access: GrantedLocalRootAccess }
-export type RemoveGrantedLocalRootRequest = { id: string }
+// Null means the user saw an ungranted folder. Older clients omit the snapshot entirely.
+export type FolderGrantSnapshot = Pick<GrantedLocalRoot, 'path' | 'id' | 'access'>
+export const FOLDER_ACCESS_CHANGED = 'FOLDER_ACCESS_CHANGED'
+export type GrantLocalRootRequest = {
+  path: string
+  access: GrantedLocalRootAccess
+  expected?: FolderGrantSnapshot | null
+}
+export type SetGrantedLocalRootAccessRequest = {
+  id: string
+  access: GrantedLocalRootAccess
+  expected?: FolderGrantSnapshot
+}
+export type RemoveGrantedLocalRootRequest = { id: string; expected?: FolderGrantSnapshot }
 
 // Max directory entries returned by a single listDir before truncation kicks in. Keeps the
 // renderer responsive on huge directories (e.g. node_modules).

@@ -181,6 +181,23 @@ describe('GrantFolderAccessDialog', () => {
     expect(footer?.className).toContain('border-t border-border-300/90 px-5 py-3.5')
   })
 
+  it('keeps the selected folder when drive enumeration finishes late', async () => {
+    let finish!: (drives: typeof DRIVES) => void
+    vi.mocked(window.api.localFs.listDrives).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    renderDialog()
+    expect(document.body.querySelector('[data-testid="grant-access-crumb-current"]')).toBeNull()
+    await flush()
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    await act(async () => finish(DRIVES))
+    expect(
+      document.body.querySelector('[data-testid="grant-access-crumb-current"]')?.textContent
+    ).toBe('Projects')
+  })
+
   it('lists the home subfolders on open', async () => {
     renderDialog()
     await flush()
@@ -573,7 +590,11 @@ describe('GrantFolderAccessDialog', () => {
     expect(document.body.textContent).toContain('No subfolders.')
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      path: `${HOME}/Projects`,
+      access: 'ro',
+      expected: null
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
     expect(
       document.body.querySelector('[data-testid="grant-folder-access-dialog"]')?.textContent
@@ -600,6 +621,36 @@ describe('GrantFolderAccessDialog', () => {
     }
   )
 
+  it('refreshes a conflicting grant without repeating a stale update', async () => {
+    renderDialog()
+    await flush()
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    await click(document.body.querySelector('[role="radio"][value="rw"]'))
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      { ...grantedRoot, access: 'ro' }
+    ])
+    grantRoot.mockRejectedValue(new Error('FOLDER_ACCESS_CHANGED'))
+    await click(submitButton())
+    expect(document.body.textContent).toContain(
+      'Folder permissions changed. Review the current settings.'
+    )
+    expect(submitButton().textContent).toBe('Use this folder')
+    expect(grantRoot).toHaveBeenCalledOnce()
+  })
+
+  it('only reloads after losing both the grant response and verification read', async () => {
+    renderDialog()
+    await flush()
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    grantRoot.mockRejectedValue(new Error('offline'))
+    vi.mocked(window.api.localFs.listGrantedRoots).mockRejectedValueOnce(new Error('offline'))
+    await click(submitButton())
+    expect(submitButton().textContent).toBe('Reload')
+    await click(submitButton())
+    expect(grantRoot).toHaveBeenCalledOnce()
+    expect(submitButton().textContent).toBe('Grant read-only access')
+  })
+
   it('keeps the selected folder unchanged when the user cancels', async () => {
     renderDialog()
     await flush()
@@ -618,7 +669,11 @@ describe('GrantFolderAccessDialog', () => {
     expect(submitButton().textContent).toBe('Grant read-only access')
     expect(document.body.textContent).toContain('All Sessions share this permission.')
     await click(submitButton())
-    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: grantedRoot.path, access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+      path: grantedRoot.path,
+      access: 'ro',
+      expected: null
+    })
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
@@ -801,7 +856,11 @@ describe('GrantFolderAccessDialog', () => {
     expect(document.body.textContent).toContain('Allows creating, editing, and deleting files.')
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'rw' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      path: `${HOME}/Projects`,
+      access: 'rw',
+      expected: null
+    })
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(onGranted).toHaveBeenCalledWith({ root: grantedRoot, action: 'added' })
     expect(useGrantedFoldersStore.getState().roots).toEqual([grantedRoot])

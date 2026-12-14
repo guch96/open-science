@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
 import type {
+  FolderGrantSnapshot,
   GrantLocalRootRequest,
   GrantedLocalRoot,
   GrantedLocalRootAccess,
@@ -19,6 +20,7 @@ import type {
   SetGrantedLocalRootAccessRequest
 } from '../../shared/local-fs'
 import {
+  FOLDER_ACCESS_CHANGED,
   LOCAL_DIR_ENTRY_CAP,
   sameLocalDirectory,
   sortLocalEntries,
@@ -70,6 +72,26 @@ const assertValidLocalPath = (path: string): void => {
 // Guard against crafted renderer payloads: only the two declared access levels are persisted.
 const assertValidAccess = (access: GrantedLocalRootAccess): void => {
   if (access !== 'ro' && access !== 'rw') throw new Error('Grant access must be "ro" or "rw".')
+}
+
+const checkFolderGrant = (
+  current: GrantedLocalRoot | undefined,
+  expected: FolderGrantSnapshot | null | undefined,
+  target?: GrantedLocalRootAccess
+): void => {
+  if (expected === undefined) return
+  if (expected === null) {
+    if (current && current.access !== target) throw new Error(FOLDER_ACCESS_CHANGED)
+    return
+  }
+  if (
+    !current ||
+    current.id !== expected.id ||
+    !sameLocalDirectory(current.path, expected.path, process.platform) ||
+    (current.access !== expected.access && current.access !== target)
+  ) {
+    throw new Error(FOLDER_ACCESS_CHANGED)
+  }
 }
 
 // Service for browsing and previewing arbitrary local files. Unlike the artifact/upload readers,
@@ -190,13 +212,14 @@ export class LocalFsService {
       throw new Error('Local path must be absolute.')
     }
     if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
-    await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
       const roots = await store.list()
       const existing = roots.find((root) =>
         sameLocalDirectory(root.path, resolvedPath, process.platform)
       )
+      checkFolderGrant(existing, request.expected, request.access)
       if (existing?.access === request.access) return this.listGrantedRoots()
+      await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
       if (existing) {
         await store.setAccess(existing.id, request.access)
       } else {
@@ -221,6 +244,7 @@ export class LocalFsService {
     return this.changeGrantedRoots(async () => {
       const roots = await store.list()
       const root = roots.find((entry) => entry.id === request.id)
+      checkFolderGrant(root, request.expected, request.access)
       if (!root) throw new Error(`Unknown granted root: ${request.id}`)
       if (root.access === request.access) return this.listGrantedRoots()
       await this.preflightGrantedRoot(root.path, request.access)
@@ -234,6 +258,18 @@ export class LocalFsService {
   async removeGrantedRoot(request: RemoveGrantedLocalRootRequest): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     return this.changeGrantedRoots(async () => {
+      const expected = request.expected
+      if (expected) {
+        const roots = await store.list()
+        const root = roots.find(
+          (entry) =>
+            entry.id === request.id ||
+            sameLocalDirectory(entry.path, expected.path, process.platform)
+        )
+        if (!root) return this.listGrantedRoots()
+        if (expected.id !== request.id) throw new Error(FOLDER_ACCESS_CHANGED)
+        checkFolderGrant(root, expected)
+      }
       await store.remove(request.id)
       return this.listGrantedRoots()
     })

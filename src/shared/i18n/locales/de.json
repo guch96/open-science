@@ -1518,6 +1518,8 @@
     "Directory": "Verzeichnis",
     "Directory contents": "Verzeichnisinhalte",
     "Folder access could not be updated.": "Der Ordnerzugriff konnte nicht aktualisiert werden.",
+    "Folder permissions changed. Review the current settings.": "Die Ordnerberechtigungen haben sich geändert. Prüfen Sie die aktuellen Einstellungen.",
+    "Could not confirm the latest folder permissions.": "Die aktuellen Ordnerberechtigungen konnten nicht bestätigt werden.",
     "Directory path": "Verzeichnispfad",
     "Disable after current work": "Nach aktueller Arbeit deaktivieren",
     "Disable {{label}}?": "{{label}} deaktivieren?",

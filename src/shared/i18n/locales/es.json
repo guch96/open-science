@@ -1606,6 +1606,8 @@
     "Directory": "Directorio",
     "Directory contents": "Contenido del directorio",
     "Folder access could not be updated.": "No se pudo actualizar el acceso a la carpeta.",
+    "Folder permissions changed. Review the current settings.": "Los permisos de la carpeta han cambiado. Revisa la configuración actual.",
+    "Could not confirm the latest folder permissions.": "No se pudieron confirmar los permisos actuales de la carpeta.",
     "Directory path": "Ruta del directorio",
     "Disable after current work": "Desactivar después del trabajo actual",
     "Disable {{label}}?": "¿Desactivar {{label}}?",

@@ -1606,6 +1606,8 @@
     "Directory": "Каталог",
     "Directory contents": "Содержимое каталога",
     "Folder access could not be updated.": "Не удалось обновить доступ к папке.",
+    "Folder permissions changed. Review the current settings.": "Права доступа к папке изменились. Проверьте текущие настройки.",
+    "Could not confirm the latest folder permissions.": "Не удалось подтвердить актуальные права доступа к папке.",
     "Directory path": "Путь к каталогу",
     "Disable after current work": "Отключить после текущей работы",
     "Disable {{label}}?": "Отключить {{label}}?",

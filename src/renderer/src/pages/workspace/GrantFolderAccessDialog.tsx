@@ -42,7 +42,11 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
+import {
+  FOLDER_ACCESS_CHANGED,
+  FOLDER_ACCESS_UNKNOWN,
+  useGrantedFoldersStore
+} from '@/stores/granted-folders-store'
 
 type ListingState =
   | { kind: 'loading' }
@@ -233,9 +237,12 @@ const GrantFolderAccessDialogContent = ({
       document.addEventListener('pointerdown', disarmDriveMenu, { capture: true, once: true })
     }
   }
-  const [selectedAccess, setAccess] = useState<GrantedLocalRootAccess>()
+  const [selection, setSelection] = useState<{
+    access: GrantedLocalRootAccess
+    expected: GrantedLocalRoot | null
+  }>()
   const existing = roots.find((root) => sameLocalDirectory(root.path, cwd, platform))
-  const access = selectedAccess ?? existing?.access ?? 'ro'
+  const access = selection?.access ?? existing?.access ?? 'ro'
   const [grantError, setGrantError] = useState<string | null>(null)
   const [isGranting, setIsGranting] = useState(false)
   const grantingRef = useRef(false)
@@ -252,13 +259,14 @@ const GrantFolderAccessDialogContent = ({
   useEffect(() => {
     if (!window.api?.localFs) return
     let cancelled = false
+    void window.api.localFs
+      .listDrives()
+      .then((items) => {
+        if (!cancelled) setDrives(items)
+      })
+      .catch(() => undefined)
     void (async () => {
-      const [fetchedRoots, fetchedDrives] = await Promise.all([
-        window.api.localFs.getRoots(),
-        // A drive-enumeration failure must not take the whole dialog down with it.
-        window.api.localFs.listDrives().catch(() => []),
-        refresh()
-      ])
+      const [fetchedRoots] = await Promise.all([window.api.localFs.getRoots(), refresh()])
       if (cancelled) return
       let initialDirectory = fetchedRoots.home
       if (initialPath && validateLocalPath(initialPath, platform) === undefined) {
@@ -280,7 +288,6 @@ const GrantFolderAccessDialogContent = ({
       if (cancelled) return
       setHome(fetchedRoots.home)
       setCwd(initialDirectory)
-      setDrives(fetchedDrives)
     })().catch((error: Error) => {
       if (!cancelled) setInitializationError(error.message)
     })
@@ -328,7 +335,7 @@ const GrantFolderAccessDialogContent = ({
 
   const navigateTo = (path: string): void => {
     setGrantError(null)
-    setAccess(undefined)
+    setSelection(undefined)
     setCwd(path)
   }
 
@@ -369,24 +376,34 @@ const GrantFolderAccessDialogContent = ({
 
   const handleGrant = async (): Promise<void> => {
     if (grantingRef.current || isHome || listing.kind !== 'ok' || result?.kind !== 'ok') return
-    if (existing?.access === access) {
-      onOpenChange(false)
-      onGranted?.({ root: existing, action: 'selected' })
-      return
-    }
+    const expected = selection ? selection.expected : (existing ?? null)
     grantingRef.current = true
     const attempt = ++grantAttemptRef.current
     setIsGranting(true)
     onGrantingChange(true)
     try {
-      const nextRoots = await grant(result.path, access)
+      if (grantError === FOLDER_ACCESS_UNKNOWN) {
+        await refresh().catch(() => {
+          throw new Error(FOLDER_ACCESS_UNKNOWN)
+        })
+        setGrantError(null)
+        setSelection(undefined)
+        return
+      }
+      const reuse = expected?.access === access
+      const nextRoots = reuse ? await refresh() : await grant(result.path, access, expected)
       if (attempt !== grantAttemptRef.current) return
       const granted = nextRoots.find((root) => sameLocalDirectory(root.path, result.path, platform))
+      if (reuse && (granted?.id !== expected.id || granted.access !== access))
+        throw new Error(FOLDER_ACCESS_CHANGED)
       onOpenChange(false)
-      if (granted) onGranted?.({ root: granted, action: existing ? 'updated' : 'added' })
+      if (granted)
+        onGranted?.({ root: granted, action: reuse ? 'selected' : existing ? 'updated' : 'added' })
     } catch (error) {
       if (attempt !== grantAttemptRef.current) return
-      setGrantError(error instanceof Error ? error.message : String(error ?? ''))
+      const message = error instanceof Error ? error.message : String(error ?? '')
+      if (message === FOLDER_ACCESS_CHANGED) setSelection(undefined)
+      setGrantError(message)
     } finally {
       if (attempt === grantAttemptRef.current) {
         grantingRef.current = false
@@ -577,7 +594,7 @@ const GrantFolderAccessDialogContent = ({
             <span className="text-text-300" aria-hidden="true">
               ›
             </span>
-            {crumbs.length === 0 ? (
+            {cwd && crumbs.length === 0 ? (
               // At a drive root there are no segment crumbs; the current-location chip stands in
               // for the tail crumb.
               <CurrentCrumb
@@ -690,16 +707,32 @@ const GrantFolderAccessDialogContent = ({
               inline
               role="alert"
               className="max-h-[min(180px,30svh)] overflow-y-auto [container-type:normal]"
-              title={t('Folder access could not be updated.')}
-              description={grantError || undefined}
+              title={
+                grantError === FOLDER_ACCESS_CHANGED
+                  ? t('Folder permissions changed. Review the current settings.')
+                  : grantError === FOLDER_ACCESS_UNKNOWN
+                    ? t('Could not confirm the latest folder permissions.')
+                    : t('Folder access could not be updated.')
+              }
+              description={
+                grantError === FOLDER_ACCESS_CHANGED || grantError === FOLDER_ACCESS_UNKNOWN
+                  ? undefined
+                  : grantError || undefined
+              }
             />
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2.5">
             <RadioGroup.Root
               aria-label={t('Access level')}
               value={access}
-              disabled={isGranting}
-              onValueChange={(value) => setAccess(value as GrantedLocalRootAccess)}
+              disabled={isGranting || grantError === FOLDER_ACCESS_UNKNOWN}
+              onValueChange={(value) => {
+                setGrantError(null)
+                setSelection({
+                  access: value as GrantedLocalRootAccess,
+                  expected: existing ?? null
+                })
+              }}
               orientation="horizontal"
               className="flex items-center gap-2.5"
             >
@@ -724,7 +757,7 @@ const GrantFolderAccessDialogContent = ({
               onClick={() => void handleGrant()}
               className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary disabled:text-primary-foreground disabled:opacity-40"
             >
-              {submitLabel()}
+              {grantError === FOLDER_ACCESS_UNKNOWN ? t('Reload') : submitLabel()}
             </Button>
           </div>
         </div>

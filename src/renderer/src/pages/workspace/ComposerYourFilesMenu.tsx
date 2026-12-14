@@ -90,8 +90,7 @@ export const ComposerYourFilesMenu = ({
     if (nextExpanded && listings[path] === undefined) loadDir(path)
   }
 
-  // The submenu opening is the first moment the list is needed; skip the fetch when another
-  // surface already loaded it (or when the bridge is unavailable, e.g. tests/web). Closing the
+  // Refresh on open to pick up changes made in another window. Closing the
   // submenu also clears the "added" check marks — they only ever mean "added this time".
   const handleSubOpenChange = (open: boolean): void => {
     if (!open) {
@@ -100,7 +99,7 @@ export const ComposerYourFilesMenu = ({
       setFolderGrant(undefined)
       return
     }
-    if (loaded || !window.api?.localFs) return
+    if (!window.api?.localFs) return
     void refresh().catch(() => undefined)
   }
 
