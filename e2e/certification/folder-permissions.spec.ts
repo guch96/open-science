@@ -80,6 +80,7 @@ test('deduplicates a Windows path alias and keeps help separate from revoke', as
   const page = await app.configureFakeAgent()
   await createProject(page, 'Folder aliases')
   const path = await app.createTestDirectory('alias-folder')
+  await writeFile(join(path, '结果.csv'), 'value\n42\n')
   await choose(page, path, 'files')
   await page.getByRole('radio', { name: 'Read & write' }).click()
   await page.getByTestId('grant-access-grant').dblclick()
@@ -106,6 +107,18 @@ test('deduplicates a Windows path alias and keeps help separate from revoke', as
   await expect(text).toBeVisible()
   await page.screenshot({ path: info.outputPath('revoke-help.png') })
   expect(await roots(page)).toEqual(grants)
+  await dismissMenus(page)
+  await openComposer(page)
+  const id = grants[0].id
+  const toggle = page.getByTestId(`your-files-root-toggle-${id}`)
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+  const entry = page.getByTestId(`your-files-file-${id}-结果.csv`)
+  await expect(entry).toBeVisible()
+  await page.getByTestId(`your-files-manage-${id}`).hover()
+  await expect(page.getByTestId(`granted-root-remove-${id}`)).toBeVisible()
+  await expect(entry).toBeVisible()
+  await page.screenshot({ path: info.outputPath('composer-listing.png') })
+  await dismissMenus(page)
 })
 
 test('retains the grant when saving fails and removes it on retry', async ({ app }, info) => {
@@ -475,7 +488,14 @@ for (const inject of [false, true]) {
       await page.getByText('Affected conversations', { exact: true }).first().click()
       await expect(page.getByText('test-session', { exact: false }).first()).toBeVisible()
       await page.screenshot({ path: info.outputPath('unverified-writer.png') })
-      page = await app.restart()
+      await dismissMenus(page)
+      // A normal quit may still be waiting for both simulated exit checks and backend teardown.
+      const quitStarted = performance.now()
+      page = await app.restart({ gracefulTimeoutMs: 60_000 })
+      await writeFile(
+        info.outputPath('restart-ms.json'),
+        JSON.stringify(Math.round(performance.now() - quitStarted))
+      )
       await expect
         .poll(async () => (await roots(page))[0]?.writeRestriction?.unverifiedSessionIds)
         .toEqual(['test-session'])

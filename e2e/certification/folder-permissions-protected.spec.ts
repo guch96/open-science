@@ -38,8 +38,9 @@ const grant = async (page: Page, folder: string, access: 'ro' | 'rw' = 'rw'): Pr
   await page.getByTestId('grant-access-grant').click()
   await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden({ timeout: 90_000 })
   const roots = await page.evaluate(() => window.api.localFs.listGrantedRoots())
-  expect(roots).toMatchObject([{ path: folder, access }])
-  return roots[0].id
+  const matches = roots.filter((root) => root.path === folder)
+  expect(matches).toMatchObject([{ access }])
+  return matches[0].id
 }
 
 const localWheel = async (folder: string): Promise<{ name: string; path: string }> => {
@@ -92,9 +93,8 @@ def check_read_only():
     denied(lambda: target.unlink())
     assert target.read_bytes() == b'target' and replacement.read_bytes() == b'replacement'`
 
-const testName = process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON
-  ? 'checks folder access for protected Shell and local packages'
-  : 'retains the original writer handle while applying read-only and revoke to protected Notebooks'
+const testName =
+  'retains the original writer handle while applying read-only and revoke to protected Notebooks'
 
 test(testName, async ({ app }, info) => {
   test.setTimeout(1_500_000)
@@ -212,10 +212,9 @@ test(testName, async ({ app }, info) => {
         await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
         return bind(label)
       }
-      if (process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON) {
+      const checkPackages = async (): Promise<void> => {
         expect(process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON).toBe(python)
-        await writeFile(csv, 'ABC')
-        await bind('PowerShell and packages')
+        await fresh('PowerShell and packages')
         await page.evaluate(
           (runtime) => window.api.runtime.setInstallAuthorized('python', runtime, true),
           runtimeId
@@ -252,7 +251,6 @@ test(testName, async ({ app }, info) => {
         await change('remove')
         await shell('after', 'denied')
         await install('revoked-package', true)
-        return
       }
       const a = await bind('A')
       const aPid = await cell(
@@ -333,6 +331,7 @@ check_read_only()`
         'Windows Notebook save:',
         270_000
       )
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0)
       if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
         await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
       const notice = page
@@ -362,6 +361,41 @@ check_read_only()`
       )
       expect([aPid, bPid, cPid]).not.toContain(dPid)
       expect(await readFile(csv, 'utf8')).toBe('ABC')
+      const parent = dirname(folder)
+      const sibling = join(parent, '同级目录')
+      await mkdir(sibling)
+      const siblingFile = join(sibling, '同级.csv')
+      await writeFile(siblingFile, 'sibling')
+      const parentId = await grant(page, parent, 'ro')
+      const nested = await fresh('Parent and child')
+      await cell(
+        nested,
+        'nested',
+        `${probe(csv)}
+other = Path(${JSON.stringify(siblingFile)})
+assert other.read_bytes() == b'sibling'
+denied(lambda: other.write_bytes(b'changed'))
+denied(lambda: (other.parent / 'new.csv').write_bytes(b'new'))
+denied(lambda: Path(${JSON.stringify(witness)}).write_bytes(b'changed'))
+assert p.read_bytes() == b'ABC'
+p.write_bytes(b'child')`
+      )
+      expect(await readFile(csv, 'utf8')).toBe('child')
+      expect(await readFile(siblingFile, 'utf8')).toBe('sibling')
+      expect(await readFile(witness, 'utf8')).toBe('outside')
+      await files(page)
+      await page
+        .getByTestId(`granted-root-${parentId}`)
+        .getByLabel(`Manage access for ${basename(parent)}`)
+        .click()
+      await page.getByTestId(`granted-root-remove-${parentId}`).click()
+      await expect(page.getByTestId(`granted-root-${parentId}`)).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu')).toHaveCount(0)
+      if (process.env.OPEN_SCIENCE_E2E_DISPOSABLE_PYTHON) {
+        await writeFile(csv, 'ABC')
+        await checkPackages()
+      }
     },
     async () => {
       if (!installed) return
