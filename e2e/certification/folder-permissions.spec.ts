@@ -196,46 +196,49 @@ test('reads back a committed revoke when the acknowledgement is lost', async ({ 
   expect(await roots(await app.restart())).toEqual([])
 })
 
-test('rejects a delayed menu upgrade after another window revokes and regrants', async ({
-  app
-}, info) => {
-  await app.completeOnboarding()
-  const a = await app.configureFakeAgent()
-  await createProject(a, 'Delayed menu')
-  const path = await app.createTestDirectory('shared')
-  await choose(a, path, 'files')
-  await submit(a)
-  const [original] = await roots(a)
-  const b = await app.openAdditionalRenderer()
-  await createProject(b, 'Replacement grant')
-  await openFiles(a)
-  await manageFiles(a, original.id, path)
-  const gate = await app.interceptNextFolderRequest('delay-upgrade')
-  try {
-    await a.getByTestId(`granted-root-allow-writes-${original.id}`).click()
-    await expect.poll(() => gate.evaluate((state) => state.reached)).toBe(true)
-    await openFiles(b)
-    await manageFiles(b, original.id, path)
-    await b.getByTestId(`granted-root-remove-${original.id}`).click()
-    await expect(b.getByTestId(`granted-root-${original.id}`)).toHaveCount(0)
-    expect(await roots(b)).toEqual([])
-    await dismissMenus(b)
-    await choose(b, path, 'files')
-    await submit(b)
-  } finally {
-    await gate.evaluate((state) => state.release())
-  }
-  const replacement = await roots(b)
-  expect(replacement).toMatchObject([
-    { id: expect.not.stringMatching(original.id), path, access: 'ro' }
-  ])
-  await expect(
-    a.getByText('Folder permissions changed. Review the current settings.')
-  ).toBeVisible()
-  await expect(a.getByTestId(`granted-root-${replacement[0].id}`)).toContainText('Read-only')
-  await a.screenshot({ path: info.outputPath('late-menu-upgrade.png') })
-  expect(await roots(a)).toEqual(replacement)
-})
+for (const action of ['upgrade', 'revoke'] as const) {
+  test(`rejects a delayed menu ${action} after another window revokes and regrants`, async ({
+    app
+  }, info) => {
+    await app.completeOnboarding()
+    const a = await app.configureFakeAgent()
+    await createProject(a, 'Delayed menu')
+    const path = await app.createTestDirectory('shared')
+    await choose(a, path, 'files')
+    await submit(a)
+    const [original] = await roots(a)
+    const b = await app.openAdditionalRenderer()
+    await createProject(b, 'Replacement grant')
+    await openFiles(a)
+    await manageFiles(a, original.id, path)
+    const gate = await app.interceptNextFolderRequest(`delay-${action}`)
+    try {
+      const item = action === 'revoke' ? 'remove' : 'allow-writes'
+      await a.getByTestId(`granted-root-${item}-${original.id}`).click()
+      await expect.poll(() => gate.evaluate((state) => state.reached)).toBe(true)
+      await openFiles(b)
+      await manageFiles(b, original.id, path)
+      await b.getByTestId(`granted-root-remove-${original.id}`).click()
+      await expect(b.getByTestId(`granted-root-${original.id}`)).toHaveCount(0)
+      expect(await roots(b)).toEqual([])
+      await dismissMenus(b)
+      await choose(b, path, 'files')
+      await submit(b)
+    } finally {
+      await gate.evaluate((state) => state.release())
+    }
+    const replacement = await roots(b)
+    expect(replacement).toMatchObject([
+      { id: expect.not.stringMatching(original.id), path, access: 'ro' }
+    ])
+    await expect(
+      a.getByText('Folder permissions changed. Review the current settings.')
+    ).toBeVisible()
+    await expect(a.getByTestId(`granted-root-${replacement[0].id}`)).toContainText('Read-only')
+    await a.screenshot({ path: info.outputPath(`late-menu-${action}.png`) })
+    expect(await roots(a)).toEqual(replacement)
+  })
+}
 
 test('retains the grant when saving fails and removes it on retry', async ({ app }, info) => {
   await app.completeOnboarding()

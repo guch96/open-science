@@ -481,7 +481,7 @@ type ElectronApp = {
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   interceptNextFolderRequest: (
-    fault: 'delay-upgrade' | 'lose-revoke-reply' | 'disconnect-listing'
+    fault: 'delay-upgrade' | 'delay-revoke' | 'lose-revoke-reply' | 'disconnect-listing'
   ) => Promise<JSHandle<{ reached: boolean; release: () => void }>>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
   restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
@@ -1353,11 +1353,12 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async interceptNextFolderRequest(
-    fault: 'delay-upgrade' | 'lose-revoke-reply' | 'disconnect-listing'
+    fault: 'delay-upgrade' | 'delay-revoke' | 'lose-revoke-reply' | 'disconnect-listing'
   ): Promise<JSHandle<{ reached: boolean; release: () => void }>> {
     return this.runningApplication.evaluateHandle(({ ipcMain }, fault) => {
       const channel = {
         'delay-upgrade': 'local-fs:granted-roots:set-access',
+        'delay-revoke': 'local-fs:granted-roots:remove',
         'lose-revoke-reply': 'local-fs:granted-roots:remove',
         'disconnect-listing': 'local-fs:list-dir'
       }[fault]
@@ -1377,7 +1378,7 @@ class ElectronAppHarness implements ElectronApp {
           error.name = 'DesktopRuntimeWriteNotSubmittedError'
           throw error
         }
-        if (fault === 'delay-upgrade') {
+        if (fault === 'delay-upgrade' || fault === 'delay-revoke') {
           probe.reached = true
           await gate.promise
           return original(...args)
