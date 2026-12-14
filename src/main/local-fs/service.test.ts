@@ -503,6 +503,34 @@ describe('LocalFsService granted roots', () => {
     }
   )
 
+  it('rejects stale edits and removals across windows, including a same-path replacement', async () => {
+    const path = join(home, 'Documents')
+    const [first] = await grantService.grantRoot({ path, access: 'ro', expected: null })
+    await expect(grantService.grantRoot({ path, access: 'rw', expected: null })).rejects.toThrow(
+      'FOLDER_ACCESS_CHANGED'
+    )
+    await grantService.setGrantedRootAccess({ id: first.id, access: 'rw', expected: first })
+    await expect(
+      grantService.setGrantedRootAccess({ id: first.id, access: 'rw', expected: first })
+    ).resolves.toEqual(store)
+    await expect(grantService.removeGrantedRoot({ id: first.id, expected: first })).rejects.toThrow(
+      'FOLDER_ACCESS_CHANGED'
+    )
+    const writable = store[0]!
+    await grantService.removeGrantedRoot({ id: first.id, expected: writable })
+    await expect(grantService.grantRoot({ path, access: 'rw', expected: first })).rejects.toThrow(
+      'FOLDER_ACCESS_CHANGED'
+    )
+    const [replacement] = await grantService.grantRoot({ path, access: 'ro', expected: null })
+    await expect(
+      grantService.removeGrantedRoot({ id: first.id, expected: writable })
+    ).rejects.toThrow('FOLDER_ACCESS_CHANGED')
+    await expect(grantService.grantRoot({ path, access: 'rw', expected: first })).rejects.toThrow(
+      'FOLDER_ACCESS_CHANGED'
+    )
+    expect(store).toEqual([replacement])
+  })
+
   it('does not mistake a concurrent re-grant through a symlink for a new path', async () => {
     const folder = join(home, 'Documents')
     const alias = join(outside, 'alias')

@@ -1637,6 +1637,8 @@
     "Directory": "目錄",
     "Directory contents": "目錄內容",
     "Folder access could not be updated.": "無法更新資料夾存取權限。",
+    "Folder permissions changed. Review the current settings.": "這個資料夾的權限已變更，請確認目前的設定。",
+    "Could not confirm the latest folder permissions.": "目前無法確認資料夾的最新權限。",
     "Directory path": "目錄路徑",
     "Disable after current work": "目前工作完成後停用",
     "Disable {{label}}?": "要停用 {{label}} 嗎？",

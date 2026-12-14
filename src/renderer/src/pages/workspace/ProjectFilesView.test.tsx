@@ -4773,7 +4773,11 @@ describe('ProjectFilesView — granted local folders', () => {
       document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
     )
     expect(rootMutationConfirmation()).toBeNull()
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      id: 'root-1',
+      access: 'rw',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
     expect(useGrantedFoldersStore.getState().roots[0]?.access).toBe('rw')
 
     expect(
@@ -4783,7 +4787,10 @@ describe('ProjectFilesView — granted local folders', () => {
     ).toBe('true')
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
     expect(rootMutationConfirmation()).toBeNull()
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'rw' }
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
     expect(document.body.textContent).toContain('Removed shared access to Projects.')
     expect(document.body.textContent).toContain('Shared across all sessions')
@@ -4836,7 +4843,11 @@ describe('ProjectFilesView — granted local folders', () => {
     await clickElement(
       document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
     )
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      id: 'root-1',
+      access: 'rw',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4869,7 +4880,10 @@ describe('ProjectFilesView — granted local folders', () => {
       ).not.toBeNull()
     })
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4952,7 +4966,11 @@ describe('ProjectFilesView — granted local folders', () => {
     await clickElement(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await clickElement(document.body.querySelector('[data-testid="grant-access-grant"]'))
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: '/Users/roxi/Projects', access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      path: '/Users/roxi/Projects',
+      access: 'ro',
+      expected: null
+    })
     expect(container.textContent).toContain('Granted access to Projects · Read-only')
     // Dialog closed; the new root is selected in the local browser.
     expect(document.body.textContent).not.toContain('Grant folder access')

@@ -33,6 +33,24 @@ describe('granted-folders-store', () => {
     expect(useGrantedFoldersStore.getState().loaded).toBe(true)
   })
 
+  it('checks a lost response before allowing a retry and preserves a replacement grant', async () => {
+    const first = createRoot()
+    const replacement = createRoot({ id: 'new' })
+    const removeGrantedRoot = vi.fn().mockRejectedValue(new Error('disconnected'))
+    const listGrantedRoots = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([replacement])
+      .mockRejectedValueOnce(new Error('offline'))
+    setLocalFsApi({ removeGrantedRoot, listGrantedRoots })
+    const state = useGrantedFoldersStore.getState()
+    await expect(state.remove(first.id, first)).resolves.toEqual([])
+    await expect(state.remove(first.id, first)).rejects.toThrow('FOLDER_ACCESS_CHANGED')
+    expect(useGrantedFoldersStore.getState().roots).toEqual([replacement])
+    await expect(state.remove(first.id, first)).rejects.toThrow('FOLDER_ACCESS_UNKNOWN')
+    expect(removeGrantedRoot).toHaveBeenCalledTimes(3)
+  })
+
   it('grant stores the updated list returned by the API', async () => {
     const updated = [
       createRoot(),

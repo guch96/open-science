@@ -13,7 +13,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { errorDetail } from '@/lib/error-detail'
-import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
+import {
+  FOLDER_ACCESS_CHANGED,
+  FOLDER_ACCESS_UNKNOWN,
+  useGrantedFoldersStore
+} from '@/stores/granted-folders-store'
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../shared/local-fs'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 
@@ -30,8 +34,8 @@ export function useFolderAccessActions() {
     setPending((current) => ({ ...current, [root.id]: action }))
     try {
       const store = useGrantedFoldersStore.getState()
-      if (action === 'remove') await store.remove(root.id)
-      else await store.setAccess(root.id, action)
+      if (action === 'remove') await store.remove(root.id, root)
+      else await store.setAccess(root.id, action, root)
       setResult({ root, action })
     } catch (error) {
       setResult({ root, action, error: errorDetail(error) ?? '' })
@@ -43,6 +47,8 @@ export function useFolderAccessActions() {
       })
     }
   }
+  const changed = result?.error === FOLDER_ACCESS_CHANGED
+  const unknown = result?.error === FOLDER_ACCESS_UNKNOWN
   const feedback =
     result &&
     (result.error !== undefined ? (
@@ -50,12 +56,30 @@ export function useFolderAccessActions() {
         <ErrorNotice
           role="alert"
           title={
-            result.action === 'remove'
-              ? t('Could not remove folder access.')
-              : t('Could not change folder access.')
+            changed
+              ? t('Folder permissions changed. Review the current settings.')
+              : unknown
+                ? t('Could not confirm the latest folder permissions.')
+                : result.action === 'remove'
+                  ? t('Could not remove folder access.')
+                  : t('Could not change folder access.')
           }
-          description={result.error}
-          primaryButton={{ label: t('Retry'), onClick: () => void submit(result) }}
+          description={changed || unknown ? undefined : result.error}
+          primaryButton={
+            changed
+              ? undefined
+              : unknown
+                ? {
+                    label: t('Reload'),
+                    onClick: () =>
+                      void useGrantedFoldersStore
+                        .getState()
+                        .refresh()
+                        .then(() => setResult(undefined))
+                        .catch(() => undefined)
+                  }
+                : { label: t('Retry'), onClick: () => void submit(result) }
+          }
           dismissButton={{ label: t('Close'), onClick: () => setResult(undefined) }}
         />
       </div>

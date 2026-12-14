@@ -280,7 +280,10 @@ describe('ComposerYourFilesMenu', () => {
     await click(removeButton)
     await flush()
 
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: ROOT.id, path: ROOT.path, access: ROOT.access }
+    })
     expect(listDir).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Removed shared access to data.')
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
