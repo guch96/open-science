@@ -818,6 +818,55 @@ describe('NotebookNetworkSandboxOwner', () => {
     await owner.dispose()
   })
 
+  it('refreshes a revoked folder during preparation and rejects late changes at spawn', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-grant-handoff-'))
+    fixtureDirectories.push(fixtureRoot)
+    let revision = 0
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      grantedRootsRevision: () => revision,
+      getGrantedLocalRoots: async () => {
+        if (revision !== 0) return []
+        revision++
+        return [{ id: 'x', name: 'x', path: 'D:\\data', access: 'rw' }]
+      },
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const prepared = await owner.wrap({
+      executable: 'python.exe',
+      args: [],
+      env: {},
+      cwd: fixtureRoot,
+      commandText: 'print(1)',
+      sessionId: 'session',
+      projectId: 'project',
+      runtime: 'python',
+      windowsProtectionRequired: true,
+      filesystem: {
+        readOnlyRoots: [],
+        readWriteRoots: [],
+        deniedReadRoots: [],
+        deniedWriteRoots: []
+      }
+    })
+    try {
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.optionalReadWriteRoots).not.toContain('D:\\data')
+      revision++
+      expect(() => prepared.beginSpawn?.()).toThrow('Folder permissions changed')
+    } finally {
+      await prepared.cleanup('spawn-failed', {
+        processesTerminated: true,
+        processState: 'never-started'
+      })
+      await owner.dispose()
+    }
+  })
+
   it('keeps protected-mode grants optional so an unavailable grant does not block command creation', async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-grant-preflight-'))
     fixtureDirectories.push(fixtureRoot)

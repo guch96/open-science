@@ -48,7 +48,10 @@ import {
   type NotebookNetworkStatus,
   type NotebookNetworkStatusReason
 } from '../../shared/notebook-network'
-import { NotebookRuntimeAccessCancelledError } from './process-sandbox'
+import {
+  NotebookFolderPermissionsChangedError,
+  NotebookRuntimeAccessCancelledError
+} from './process-sandbox'
 import { isMigrationInProgress, withDataRootWrite } from '../storage/migration-state'
 import type {
   NotebookProcessSandbox,
@@ -277,6 +280,7 @@ type NotebookNetworkSandboxOwnerOptions = Readonly<{
   >
   getCaBundlePath?: () => Promise<string | undefined>
   getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  grantedRootsRevision?: () => number | undefined
   platform?: NodeJS.Platform
   logger?: Logger
   temporaryRoot?: string
@@ -647,9 +651,19 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const target = invocation.target ?? { kind: 'native' as const }
     await this.reconcilePendingCommandCleanups(target)
     await this.updateTrustBundle()
-    const grantedRoots = includeExecutionRoots
-      ? ((await this.options.getGrantedLocalRoots?.()) ?? [])
-      : []
+    const readRevision = includeExecutionRoots ? this.options.grantedRootsRevision : undefined
+    let revision = readRevision?.()
+    let grantedRoots: readonly GrantedLocalRoot[] = []
+    if (includeExecutionRoots && this.options.getGrantedLocalRoots) {
+      grantedRoots = await this.options.getGrantedLocalRoots()
+      if (readRevision && (revision === undefined || revision !== readRevision())) {
+        revision = readRevision()
+        grantedRoots = await this.options.getGrantedLocalRoots()
+        if (revision === undefined || revision !== readRevision()) {
+          throw new NotebookFolderPermissionsChangedError()
+        }
+      }
+    }
     // Directories under \\wsl.localhost (or \\wsl$) belong to one guest. Native protected
     // execution cannot use them, and another distro must not map them to its own guest paths.
     const applicableGrantedRoots = grantedRoots.filter((root) => {
@@ -1262,12 +1276,16 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ? { requestProcessTreeTermination: wrapped.requestProcessTreeTermination }
         : {}),
       ...(wrapped.confirmProcessState ? { confirmProcessState: wrapped.confirmProcessState } : {}),
-      ...(windowsProtectionRequired !== undefined
+      ...(windowsProtectionRequired !== undefined || readRevision
         ? {
             beginSpawn: () => {
+              if (readRevision && revision !== readRevision()) {
+                throw new NotebookFolderPermissionsChangedError()
+              }
               if (
-                this.pendingRuntimeAccessChanges > 0 ||
-                this.runtimeAccessRevision !== runtimeAccessRevision
+                windowsProtectionRequired !== undefined &&
+                (this.pendingRuntimeAccessChanges > 0 ||
+                  this.runtimeAccessRevision !== runtimeAccessRevision)
               ) {
                 throw new Error('R runtime access changed before startup. Retry the Notebook cell.')
               }

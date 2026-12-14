@@ -16,6 +16,12 @@ export type NotebookSandboxTarget =
 
 export type NotebookSandboxCleanupReason = 'exit' | 'cancel' | 'timeout' | 'spawn-failed'
 
+export class NotebookFolderPermissionsChangedError extends Error {
+  constructor() {
+    super('Folder permissions changed during startup. Retry the Notebook cell.')
+  }
+}
+
 /**
  * Evidence about the child process owned by a sandbox request.
  *
