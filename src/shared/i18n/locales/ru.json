@@ -1037,6 +1037,7 @@
     "Revoking…": "Отзыв доступа…",
     "Removed shared access to {{name}}.": "Общий доступ к папке «{{name}}» отозван.",
     "Shared access to {{name}} is now {{mode}}.": "Новый режим общего доступа к папке «{{name}}» — «{{mode}}».",
+    "Shared access is read-only. Existing Notebooks may still create or modify files.": "Общий доступ ограничен чтением. Уже запущенные Notebook могут по-прежнему создавать или изменять файлы.",
     "New Notebooks can only read. Files already open for writing may still be written until closed.": "После запуска нового Notebook доступно только чтение. Запись в ранее открытые для этого файлы может продолжаться до их закрытия.",
     "Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.": "Разрешает читать, создавать, изменять и удалять файлы. Для получения новых прав может потребоваться перезапуск работающих Notebook.",
     "Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.": "Отзывает разрешение во всех сеансах. Новые Notebook не получат его. Файлы останутся на диске.",

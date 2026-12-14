@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorNotice } from '@/components/error-notice'
+import { InlineNotice } from '@/components/ui/inline-notice'
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -14,11 +15,42 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { errorDetail } from '@/lib/error-detail'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
+import { useSessionStore } from '@/stores/session-store'
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../shared/local-fs'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 
 type Action = GrantedLocalRootAccess | 'remove'
 type Change = { root: GrantedLocalRoot; action: Action }
+
+export function FolderWriteRestriction({ root }: { root: GrantedLocalRoot }) {
+  const { t } = useTranslation()
+  const ids = root.writeRestriction?.unverifiedSessionIds
+  const titles = useSessionStore((state) =>
+    ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
+  )
+  if (root.access !== 'ro' || !ids) return null
+  return (
+    <InlineNotice
+      role="status"
+      level={ids.length ? 'warning' : 'info'}
+      className="px-2 py-1 break-words"
+    >
+      {ids.length ? (
+        <>
+          {t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
+          <details>
+            <summary className="cursor-pointer">{t('Affected conversations')}</summary>
+            {titles}
+          </details>
+        </>
+      ) : (
+        t(
+          'New Notebooks can only read. Files already open for writing may still be written until closed.'
+        )
+      )}
+    </InlineNotice>
+  )
+}
 
 export function useFolderAccessActions() {
   const { t } = useTranslation()
@@ -247,6 +279,7 @@ export function GrantedRootMenuRow({
           </Tooltip>
         </div>
       </DropdownMenuSubTrigger>
+      <FolderWriteRestriction root={root} />
       <FolderAccessMenu root={root} actions={actions} />
     </DropdownMenuSub>
   )

@@ -965,6 +965,7 @@
     "Revoking…": "Zugriff wird entzogen…",
     "Removed shared access to {{name}}.": "Die Freigabe für „{{name}}“ wurde entfernt.",
     "Shared access to {{name}} is now {{mode}}.": "Für „{{name}}“ gilt jetzt in allen Sitzungen „{{mode}}“.",
+    "Shared access is read-only. Existing Notebooks may still create or modify files.": "Die Freigabe ist schreibgeschützt. Laufende Notebooks können möglicherweise weiterhin Dateien erstellen oder ändern.",
     "New Notebooks can only read. Files already open for writing may still be written until closed.": "Neue Notebooks haben nur Lesezugriff. Bereits zum Schreiben geöffnete Dateien lassen sich eventuell noch bis zum Schließen bearbeiten.",
     "Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.": "Erlaubt das Lesen, Erstellen, Bearbeiten und Löschen von Dateien. Laufende Notebooks müssen dazu eventuell neu gestartet werden.",
     "Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.": "Entfernt die Freigabe aus allen Sitzungen. Neue Notebooks erhalten diese Freigabe nicht. Die Dateien bleiben auf dem Datenträger.",

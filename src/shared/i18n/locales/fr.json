@@ -1023,6 +1023,7 @@
     "Revoking…": "Révocation…",
     "Removed shared access to {{name}}.": "L’accès partagé à « {{name}} » a été supprimé.",
     "Shared access to {{name}} is now {{mode}}.": "L’accès partagé à « {{name}} » est passé à « {{mode}} ».",
+    "Shared access is read-only. Existing Notebooks may still create or modify files.": "L’accès partagé est en lecture seule. Les Notebooks déjà ouverts peuvent encore être en mesure de créer ou de modifier des fichiers.",
     "New Notebooks can only read. Files already open for writing may still be written until closed.": "Les nouveaux Notebooks ont uniquement accès en lecture. Les fichiers déjà ouverts en écriture peuvent encore être modifiés jusqu’à leur fermeture.",
     "Allows reading, creating, editing and deleting files. Running Notebooks may need a restart to gain access.": "Autorise la lecture, la création, la modification et la suppression de fichiers. Il peut être nécessaire de redémarrer les Notebooks en cours pour appliquer les nouveaux droits.",
     "Removes this grant from all sessions. New Notebooks will not receive it. Files stay on disk.": "Retire cette autorisation dans toutes les sessions. Les nouveaux Notebooks ne la recevront pas. Les fichiers restent sur le disque.",

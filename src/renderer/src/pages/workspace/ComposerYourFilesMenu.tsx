@@ -27,7 +27,11 @@ import {
   type FolderGrantResult
 } from './GrantFolderAccessDialog'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
-import { FolderAccessMenu, useFolderAccessActions } from './project-files-granted-root-menu-row'
+import {
+  FolderAccessMenu,
+  FolderWriteRestriction,
+  useFolderAccessActions
+} from './project-files-granted-root-menu-row'
 
 type DirListing =
   | { kind: 'loading' }
@@ -342,6 +346,7 @@ export const ComposerYourFilesMenu = ({
                       <FolderAccessMenu root={root} actions={actions} />
                     </DropdownMenuSub>
                   </div>
+                  <FolderWriteRestriction root={root} />
                   {isExpanded ? renderDirRows(root, root.path, '', 1) : null}
                 </div>
               )
