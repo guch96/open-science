@@ -5,6 +5,7 @@ import {
   runFixtureCleanup
 } from './local-service-cleanup'
 import { expect, test as base, type TestInfo } from '@playwright/test'
+import { waitForRuntimeStopped } from '../../src/main/runtime-stop-confirmation'
 import { buildShellProcessEnvironment } from '@aipoch/environment'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -2195,6 +2196,10 @@ class ElectronAppHarness implements ElectronApp {
     const child = this.applicationProcess
     if (!child) throw new Error('No captured Electron child is available to terminate.')
     await this.stopElectronTrace(application)
+    const service =
+      process.platform === 'win32' && options.force
+        ? await observeFixtureService(this.roots.storageRoot)
+        : undefined
     const windowsTree =
       process.platform === 'win32'
         ? await captureWindowsElectronTree(application, child)
@@ -2203,6 +2208,11 @@ class ElectronAppHarness implements ElectronApp {
     if (windowsTree) await reapWindowsElectronTree(windowsTree)
     else if (!result.reaped)
       throw new Error('Electron crash simulation did not reap the process tree.')
+    if (service) {
+      // Confirm the crashed service released the profile before starting a new owner.
+      const lease = await waitForRuntimeStopped({ ...service, requireCleanExit: false })
+      lease.release()
+    }
     this.resourceProfiler?.detach(application)
     this.application = undefined
     this.applicationProcess = undefined
