@@ -3691,6 +3691,11 @@ class NotebookRuntimeService {
     try {
       if (laneKey !== undefined) await this.kernelProcessLifecycle.ensureReadyForLane(laneKey)
       else await this.kernelProcessLifecycle.recover({ allowUnverifiedReceipts: true })
+      if (laneKey === undefined) {
+        await this.options.processSandbox?.recoverFolderWrites?.(
+          this.kernelProcessLifecycle.previousFolderWriters()
+        )
+      }
     } catch (error) {
       this.runtimeLogger.warn('Notebook kernel process recovery failed', {
         lane: laneKey ?? 'global',
