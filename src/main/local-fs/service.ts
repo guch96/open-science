@@ -128,7 +128,7 @@ export class LocalFsService {
     return { home: runtimeMetadata().homePath, machineName: buildMachineName() }
   }
 
-  // Mounted drives/volumes for the browsers' drive switchers. Windows probes mounted drive letters;
+  // Mounted drives/volumes for the browsers' drive switchers. Windows lists assigned drive letters;
   // darwin lists /Volumes; other POSIX checks conventional mount parents.
   async listDrives(): Promise<LocalDrive[]> {
     if (isWindowsPlatform(process.platform)) return listWindowsDrives()

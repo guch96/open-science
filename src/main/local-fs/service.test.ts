@@ -249,19 +249,24 @@ describe('LocalFsService.listDrives', () => {
       isSymbolicLink: () => kind === 'link'
     }) as Dirent
 
-  it('probes A:–Z: on win32 and keeps only the mounted letters', async () => {
-    setPlatform('win32')
-    vi.mocked(access).mockImplementation(async (path) => {
-      if (path === 'C:\\' || path === 'E:\\') return undefined
-      throw new Error('ENOENT')
-    })
-
-    await expect(service.listDrives()).resolves.toEqual([
-      { path: 'C:\\', label: 'C:' },
-      { path: 'E:\\', label: 'E:' }
-    ])
-  })
-
+  it.runIf(realPlatform === 'win32')(
+    'lists assigned drives without probing mapped paths',
+    async () => {
+      vi.mocked(access).mockClear()
+      const requests = Array.from({ length: 4 }, () => service.listDrives())
+      const started = performance.now()
+      await realFsPromises.stat(root)
+      const elapsed = performance.now() - started
+      const drives = await Promise.all(requests)
+      expect(drives[0]).toContainEqual({
+        path: process.execPath.slice(0, 3),
+        label: process.execPath.slice(0, 2)
+      })
+      for (const list of drives) expect(list).toBe(drives[0])
+      expect(access).not.toHaveBeenCalled()
+      expect(elapsed).toBeLessThan(2000)
+    }
+  )
   it('lists / plus the directory entries of /Volumes on darwin', async () => {
     setPlatform('darwin')
     vi.mocked(readdir).mockImplementation((async (path: string) => {

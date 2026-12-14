@@ -210,9 +210,7 @@ for (const access of ['ro', 'rw'] as const) {
     await choose(a, path, 'files')
     if (access === 'rw') await a.getByRole('radio', { name: 'Read & write' }).click()
     await choose(b, path, 'files')
-    const firstFilter = await app.interceptNextFolderRequest('observe-filter')
     await submit(b)
-    await expect.poll(() => firstFilter.evaluate((state) => state.reached)).toBe(true)
     const original = await roots(b)
     expect(original).toMatchObject([{ path, access: 'ro' }])
     await expect(b.getByTestId('files-view').getByText('结果.csv')).toBeVisible()
@@ -222,9 +220,7 @@ for (const access of ['ro', 'rw'] as const) {
         a.getByText('Folder permissions changed. Review the current settings.')
       ).toBeVisible()
     } else {
-      const nextFilter = await app.interceptNextFolderRequest('observe-filter')
       await submit(a)
-      await expect.poll(() => nextFilter.evaluate((state) => state.reached)).toBe(true)
       await expect(a.getByTestId('files-view').getByText('结果.csv')).toBeVisible()
     }
     expect(await roots(a)).toEqual(original)

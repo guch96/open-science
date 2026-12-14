@@ -184,6 +184,7 @@ type SettingsStoreActions = {
   load: (options?: { force?: boolean }) => Promise<boolean>
   acceptCommittedSnapshot: (snapshot: SettingsSnapshot) => void
   clearSettingsWriteError: () => void
+  flushProjectFilesFilter: () => Promise<void>
 }
 
 type SettingsStore = SettingsStoreCore & RuntimeSetupActions
@@ -638,6 +639,7 @@ const createSettingsStoreState = (
   },
 
   clearSettingsWriteError: () => writeCoordinator.clearFailures(),
+  flushProjectFilesFilter: writeCoordinator.flushProjectFilesFilter,
   acceptCommittedSnapshot: (snapshot) =>
     set((state) => mergeSnapshot(state, snapshot, writeCoordinator))
 })
