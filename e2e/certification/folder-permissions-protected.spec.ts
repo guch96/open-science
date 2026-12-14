@@ -1,0 +1,273 @@
+import { expect, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { runWithCleanup, test } from '../fixtures/electron-app'
+import { kernelRecoveryRequest } from '../fixtures/kernel-fence.mjs'
+import { createProject, sendPrompt } from './helpers'
+
+test.skip(
+  process.env.OPEN_SCIENCE_E2E_FOLDER_PERMISSIONS !== 'protected',
+  'Opt in to packaged Windows protection setup and removal.'
+)
+
+const files = async (page: Page): Promise<void> => {
+  const filter = page.getByRole('button', { name: 'Filter project files' })
+  if (!(await filter.isVisible()))
+    await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await filter.click()
+  await expect(page.getByTestId('add-local-folder')).toBeVisible()
+}
+
+const grant = async (page: Page, folder: string): Promise<string> => {
+  await files(page)
+  await page.getByTestId('add-local-folder').click()
+  const crumb = page.getByTestId('grant-access-crumb-current')
+  await expect(
+    page.getByText("Your home folder itself can't be granted", { exact: false })
+  ).toBeVisible({ timeout: 60_000 })
+  await crumb.click()
+  const input = page.getByRole('textbox', { name: 'Folder path' })
+  await input.fill(folder)
+  await input.press('Enter')
+  await expect(crumb).toHaveText(basename(folder))
+  await page.getByRole('radio', { name: 'Read & write' }).click()
+  await page.getByTestId('grant-access-grant').click()
+  await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden({ timeout: 90_000 })
+  const roots = await page.evaluate(() => window.api.localFs.listGrantedRoots())
+  expect(roots).toMatchObject([{ path: folder, access: 'rw' }])
+  return roots[0].id
+}
+
+// The Windows CRT can return EACCES without winerror. Prove concurrent opening works before
+// downgrade, then repeat on an unopened target and after closing the original handle.
+const probe = (csv: string): string => `from pathlib import Path
+import errno, os
+p = Path(${JSON.stringify(csv)})
+identity = os.getpid()
+def denied(operation):
+    try:
+        operation()
+    except PermissionError as error:
+        assert error.errno == errno.EACCES and getattr(error, 'winerror', None) in (None, 5), repr(error)
+    else:
+        raise AssertionError('Unexpected folder access')
+def witness(stage):
+    assert identity == os.getpid()
+    control = Path('control-' + stage + '.txt')
+    control.write_text(stage)
+    assert control.read_text() == stage
+    print(stage, identity)
+def check_read_only():
+    assert p.read_bytes() == b'AB'
+    denied(lambda: p.open('ab').close())
+    denied(lambda: (p.parent / 'new.csv').write_bytes(b'new'))
+    denied(lambda: p.write_bytes(b'overwrite'))
+    target = p.with_name('target.csv')
+    replacement = p.with_name('replacement.tmp')
+    denied(lambda: target.rename(p.with_name('renamed.csv')))
+    denied(lambda: replacement.replace(target))
+    denied(lambda: target.unlink())
+    assert target.read_bytes() == b'target' and replacement.read_bytes() == b'replacement'`
+
+test('retains the original writer handle while applying read-only and revoke to protected Notebooks', async ({
+  app
+}, info) => {
+  test.setTimeout(1_500_000)
+  expect(process.platform).toBe('win32')
+  expect(process.arch).toBe('x64')
+  expect(process.env.OPEN_SCIENCE_E2E_EXECUTABLE).toBeTruthy()
+  const brand = await app.captureBrandState()
+  expect(brand.packaged).toBe(true)
+  const python = await realpath(
+    execFileSync(
+      process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
+      ['-I', '-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8', windowsHide: true }
+    ).trim()
+  )
+  const folder = join(await app.createTestDirectory('outside'), '受保护的通路包')
+  await mkdir(folder)
+  const csv = join(folder, '结果.csv')
+  const witness = join(dirname(folder), 'ungranted.csv')
+  await writeFile(witness, 'outside')
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  const runtimeId = await page.evaluate(async (path) => {
+    await window.api.runtime.registerInterpreter('python', path)
+    const runtime = (await window.api.runtime.listEnvironments()).python.find(
+      (entry) => entry.interpreterPath === path || entry.envId === path
+    )
+    if (!runtime) throw new Error('Missing registered Python interpreter')
+    await window.api.runtime.setEnvironmentEnabled('python', runtime.envId, true)
+    await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
+    return runtime.envId
+  }, python)
+
+  let installed = false
+  await runWithCleanup(
+    async () => {
+      const setup = await page.evaluate(() => window.api.settings.installNotebookNetwork())
+      await info.attach('protection-setup', {
+        body: JSON.stringify(setup),
+        contentType: 'application/json'
+      })
+      expect(setup).toMatchObject({ kind: 'ready' })
+      installed = true
+      const projectId = await createProject(page, 'Protected folder access')
+      const id = await grant(page, folder)
+      const bind = async (label: string): Promise<string> => {
+        await sendPrompt(
+          page,
+          `Notebook ${label}.\n${kernelRecoveryRequest}${JSON.stringify({ runtimeId })}`,
+          'Windows Notebook prepared.',
+          180_000
+        )
+        const section = page.getByTestId('workspace-file-drop-zone')
+        await expect(section).toHaveAttribute('data-session-id', /.+/u)
+        return (await section.getAttribute('data-session-id'))!
+      }
+      const cell = async (session: string, stage: string, code: string): Promise<number> => {
+        const review = page.getByRole('group', {
+          name: 'Permission request: Review potentially destructive code',
+          exact: true
+        })
+        const script = `${code}\nwitness('${stage}')`
+        await page.addLocatorHandler(review, async () => {
+          await expect(review.getByTestId('tool-code-block')).toContainText(script)
+          await review.getByRole('button', { name: 'Allow', exact: true }).click()
+        })
+        await sendPrompt(
+          page,
+          `Check ${stage}.\n${kernelRecoveryRequest}${JSON.stringify({ stage, code: script, protected: true })}`,
+          `Windows Notebook ${stage}:`,
+          270_000
+        )
+        await page.removeLocatorHandler(review)
+        const runs = await app.readNotebookFixtureRuns(projectId, session)
+        const run = runs.find((entry) => entry.cellId === stage)
+        expect(run).toMatchObject({ status: 'completed', kernelKind: 'python', runtimeId })
+        const pid = Number(run!.text.stdout.trim().split(/\s+/u).at(-1))
+        expect(pid).toBeGreaterThan(0)
+        await info.attach(stage, {
+          body: JSON.stringify({
+            session,
+            pid,
+            epoch: run!.kernelEpochId,
+            stdout: run!.text.stdout,
+            disk: await readFile(csv, 'utf8')
+          }),
+          contentType: 'application/json'
+        })
+        return pid
+      }
+      const change = async (action: 'make-read-only' | 'remove'): Promise<void> => {
+        await files(page)
+        const row = page.getByTestId(`granted-root-${id}`)
+        await row.getByLabel(`Manage access for ${basename(folder)}`).click()
+        await page.getByTestId(`granted-root-${action}-${id}`).click()
+        if (action === 'make-read-only') {
+          await expect(row).toContainText('Read-only', { timeout: 90_000 })
+          const roots = await page.evaluate(() => window.api.localFs.listGrantedRoots())
+          expect(roots).toMatchObject([{ id, access: 'ro' }])
+          expect(roots[0].writeRestriction?.unverifiedSessionIds ?? []).toEqual([])
+        } else {
+          await expect(row).toHaveCount(0)
+          expect(await page.evaluate(() => window.api.localFs.listGrantedRoots())).toEqual([])
+          await expect(
+            page.getByText(`Removed shared access to ${basename(folder)}.`)
+          ).toBeVisible()
+        }
+        await page.screenshot({ path: info.outputPath(`${action}.png`) })
+        for (let i = 0; i < 4 && (await page.getByRole('menu').count()); i++)
+          await page.keyboard.press('Escape')
+        await expect(page.getByRole('menu')).toHaveCount(0)
+      }
+      const fresh = async (label: string): Promise<string> => {
+        await page.getByRole('button', { name: 'New', exact: true }).click()
+        await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+        return bind(label)
+      }
+      const a = await bind('A')
+      const aPid = await cell(
+        a,
+        'open',
+        `${probe(csv)}
+denied(lambda: Path(${JSON.stringify(witness)}).read_bytes())
+counter = 41
+writer = p.open('wb')
+writer.write(b'A')
+writer.flush()
+p.open('ab').close()
+target = p.with_name('target.csv')
+target.write_bytes(b'initial')
+target.rename(p.with_name('renamed.csv')).unlink()
+target.write_bytes(b'target')
+p.with_name('replacement.tmp').write_bytes(b'replacement')`
+      )
+      expect(await readFile(csv, 'utf8')).toBe('A')
+      await change('make-read-only')
+      expect(
+        await cell(
+          a,
+          'downgrade',
+          `counter += 1
+writer.write(b'B')
+writer.flush()
+check_read_only()`
+        )
+      ).toBe(aPid)
+      expect(await readFile(csv, 'utf8')).toBe('AB')
+      const b = await fresh('B')
+      const bPid = await cell(b, 'reader', `${probe(csv)}\ncheck_read_only()`)
+      expect(bPid).not.toBe(aPid)
+      await change('remove')
+      expect(await cell(b, 'retained', 'check_read_only()')).toBe(bPid)
+      const c = await fresh('C')
+      const cPid = await cell(
+        c,
+        'revoked',
+        `${probe(csv)}
+denied(lambda: p.read_bytes())
+denied(lambda: p.open('ab').close())
+denied(lambda: (p.parent / 'new.csv').write_bytes(b'new'))`
+      )
+      expect(new Set([aPid, bPid, cPid]).size).toBe(3)
+      await page.locator(`[data-session-id="${a}"] [data-slot="session-open-button"]`).click()
+      await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+        'data-session-id',
+        a
+      )
+      expect(
+        await cell(
+          a,
+          'reopen',
+          `assert counter == 42
+writer.close()
+check_read_only()`
+        )
+      ).toBe(aPid)
+      expect(await readFile(csv, 'utf8')).toBe('AB')
+      expect((await readdir(folder)).sort()).toEqual(['replacement.tmp', 'target.csv', '结果.csv'])
+      expect(await readFile(witness, 'utf8')).toBe('outside')
+    },
+    async () => {
+      if (!installed) return
+      // Stop only this isolated application and verify its owned ACL state before uninstalling.
+      const restarted = await app.restart()
+      const sandbox = join(dirname(brand.profile), 'storage', 'notebook-sandbox')
+      const installations = await readdir(sandbox)
+      expect(installations).toHaveLength(1)
+      const root = join(sandbox, installations[0])
+      expect(JSON.parse(await readFile(join(root, 'receipt.json'), 'utf8'))).toMatchObject({
+        state: 'owned'
+      })
+      await expect
+        .poll(async () => (await readdir(root)).includes('acl-state.json'), { timeout: 90_000 })
+        .toBe(false)
+      expect(
+        await restarted.evaluate(() => window.api.settings.removeNotebookNetwork())
+      ).toMatchObject({ kind: 'setupRequired' })
+    }
+  )
+})

@@ -12,19 +12,22 @@ export async function exerciseKernelRecovery(client, prompt, toolResult) {
   const call = async (name, args) =>
     toolResult(
       name,
-      await client.callTool({ name, arguments: args }, undefined, { timeout: 90_000 })
+      await client.callTool({ name, arguments: args }, undefined, {
+        timeout: input.protected ? 240_000 : 90_000
+      })
     )
+  const language = input.language ?? 'python'
   if (input.runtimeId) {
     const binding = await call('notebook_bind_runtime', {
-      language: 'python',
+      language,
       runtimeId: input.runtimeId
     })
     if (binding.bound?.runtimeId !== input.runtimeId)
-      throw new Error(`Incorrect Python binding: ${JSON.stringify(binding)}`)
+      throw new Error(`Incorrect ${language} binding: ${JSON.stringify(binding)}`)
     return 'Windows Notebook prepared.'
   }
   const run = await call('notebook_execute', {
-    language: 'python',
+    language,
     code: input.code,
     cellId: input.stage
   })

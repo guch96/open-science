@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { KernelProcessLifecycleOwner } from '../../src/main/notebook/kernel-process-lifecycle.windows-posix'
 import { createRootNotebookLane, notebookLaneKey } from '../../src/main/notebook/lane-identity'
@@ -71,6 +71,78 @@ const dismissMenus = async (page: Page): Promise<void> => {
   }
   await expect(page.getByRole('menu')).toHaveCount(0)
 }
+
+test('rejects a pending upgrade when another window revokes the grant', async ({ app }, info) => {
+  await app.completeOnboarding()
+  const a = await app.configureFakeAgent()
+  await createProject(a, 'First window')
+  const path = await app.createTestDirectory('shared')
+  await choose(a, path, 'files')
+  await submit(a)
+  const [original] = await roots(a)
+  const b = await app.openAdditionalRenderer()
+  await createProject(b, 'Second window')
+  await choose(a, path, 'files')
+  await a.getByRole('radio', { name: 'Read & write' }).click()
+  await expect(a.getByTestId('grant-access-grant')).toHaveText('Change to read & write')
+  await openFiles(b)
+  await manageFiles(b, original.id, path)
+  await b.getByTestId(`granted-root-remove-${original.id}`).click()
+  await expect(b.getByTestId(`granted-root-${original.id}`)).toHaveCount(0)
+  expect(await roots(b)).toEqual([])
+  await a.getByTestId('grant-access-grant').click()
+  await expect(
+    a.getByText('Folder permissions changed. Review the current settings.')
+  ).toBeVisible()
+  await a.screenshot({ path: info.outputPath('obsolete-upgrade.png') })
+  expect(await roots(a)).toEqual([])
+  expect(await roots(b)).toEqual([])
+})
+
+test('shows inherited access when a child grant is narrowed or removed', async ({ app }, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page, 'Nested grants')
+  const parent = await app.createTestDirectory('parent')
+  const child = join(parent, '数据')
+  await mkdir(child)
+  for (const folder of [parent, child]) {
+    await choose(page, folder, 'files')
+    await page.getByRole('radio', { name: 'Read & write' }).click()
+    await submit(page)
+    await dismissMenus(page)
+  }
+  const grants = await roots(page)
+  expect(grants).toHaveLength(2)
+  const parentId = grants.find((root) => root.path === parent)!.id
+  const childId = grants.find((root) => root.path === child)!.id
+  for (const action of ['make-read-only', 'remove']) {
+    await openFiles(page)
+    await manageFiles(page, childId, child)
+    await page.getByTestId(`granted-root-${action}-${childId}`).click()
+    await expect(
+      page.getByText(`Access through ${basename(parent)}: Read & write.`).first()
+    ).toBeVisible()
+    await page.screenshot({ path: info.outputPath(`${action}-child.png`) })
+    await dismissMenus(page)
+  }
+  expect(await roots(page)).toMatchObject([{ id: parentId, access: 'rw' }])
+  await openFiles(page)
+  await manageFiles(page, parentId, parent)
+  await page.getByTestId(`granted-root-make-read-only-${parentId}`).click()
+  await expect(page.getByTestId(`granted-root-${parentId}`)).toContainText('Read-only')
+  await dismissMenus(page)
+  await choose(page, child, 'composer')
+  await page.getByRole('radio', { name: 'Read & write' }).click()
+  await submit(page)
+  const reopened = await app.restart()
+  expect(await roots(reopened)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: parentId, access: 'ro' }),
+      expect.objectContaining({ path: child, access: 'rw', id: expect.not.stringMatching(childId) })
+    ])
+  )
+})
 
 test('keeps a live Notebook running after revocation in Windows standard mode', async ({
   app
@@ -151,6 +223,33 @@ test('keeps a live Notebook running after revocation in Windows standard mode', 
   expect(freshPid).toMatch(/^\d+$/u)
   expect(freshPid).not.toBe(pid)
   await writeFile(info.outputPath('notebook.json'), JSON.stringify({ pid, freshPid, value: 42 }))
+
+  const receipts = join(await app.isolatedDataRoot(), 'runtime', 'kernel-processes')
+  const countReceipts = async (): Promise<number> =>
+    (await readdir(receipts)).filter((name) => name.includes('.active.')).length
+  const beforeCrash = await countReceipts()
+  expect(beforeCrash).toBeGreaterThanOrEqual(2)
+  const restarted = await app.restartAfterCrash({ force: true })
+  await createProject(restarted, 'After unexpected exit')
+  const next = join(await app.createTestDirectory('outside'), '异常重启后的通路包')
+  await mkdir(next)
+  await choose(restarted, next, 'files')
+  await submit(restarted)
+  const [added] = await roots(restarted)
+  expect(added).toMatchObject({ path: next, access: 'ro' })
+  await openFiles(restarted)
+  await manageFiles(restarted, added.id, next)
+  const afterCrash = await countReceipts()
+  const started = performance.now()
+  await restarted.getByTestId(`granted-root-remove-${added.id}`).click()
+  await expect(restarted.getByTestId(`granted-root-${added.id}`)).toHaveCount(0)
+  expect(await roots(restarted)).toEqual([])
+  const elapsedMs = Math.round(performance.now() - started)
+  await writeFile(
+    info.outputPath('crash.json'),
+    JSON.stringify({ beforeCrash, afterCrash, elapsedMs })
+  )
+  expect(elapsedMs).toBeLessThan(10_000)
 })
 
 for (const inject of [false, true]) {
@@ -227,13 +326,6 @@ for (const inject of [false, true]) {
     const elapsedMs = Math.round(performance.now() - start)
     const evidence = { packaged: brand.packaged, id, elapsedMs, injectedReceipts: pending.length }
     await writeFile(info.outputPath('first-revocation.json'), JSON.stringify(evidence))
-    for (const { receipt, proof } of pending) {
-      expect(JSON.parse(await readFile(receipt.path, 'utf8')).receiptId).toBe(receipt.receiptId)
-      await writeFile(
-        proof.path,
-        JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
-      )
-    }
     expect(elapsedMs).toBeLessThan(10_000)
     await expect(page.getByTestId('add-local-folder')).toBeVisible()
     await page.screenshot({ path: info.outputPath('revoked.png') })
@@ -244,7 +336,6 @@ for (const inject of [false, true]) {
     expect(await readFile(result, 'utf8')).toBe('original')
     page = await app.restart()
     expect(await roots(page)).toEqual([])
-    if (inject) return
     await createProject(page, 'Regrant')
     await choose(page, path, 'composer')
     await page.getByRole('radio', { name: 'Read & write' }).click()
@@ -256,7 +347,9 @@ for (const inject of [false, true]) {
     expect(newId).not.toBe(id)
     await choose(page, path, 'files')
     await expect(page.getByTestId('grant-access-grant')).toHaveText('Use this folder')
-    await page.getByTestId('grant-access-cancel').click()
+    if (inject) await submit(page)
+    else await page.getByTestId('grant-access-cancel').click()
+    await dismissMenus(page)
     expect(await roots(page)).toEqual(regranted)
     await openComposer(page)
     await page.getByTestId(`your-files-manage-${newId}`).hover()
@@ -278,5 +371,12 @@ for (const inject of [false, true]) {
     await page.getByTestId(`granted-root-allow-writes-${newId}`).click()
     await expect(page.getByTestId(`granted-root-${newId}`)).toContainText('Read & write')
     expect(await roots(page)).toMatchObject([{ id: newId, access: 'rw' }])
+    for (const { receipt, proof } of pending) {
+      expect(JSON.parse(await readFile(receipt.path, 'utf8')).receiptId).toBe(receipt.receiptId)
+      await writeFile(
+        proof.path,
+        JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
+      )
+    }
   })
 }
