@@ -1311,6 +1311,10 @@ class NotebookRuntimeService {
         this.sessions.get(this.sessionLifecycle.rootLane(sessionId, projectId)),
       runtimeBindings: (session) => this.runtimeBindingOwner.snapshot(session),
       runtimeEnvironment: (session, language) => this.resolveRunEnv(session, language),
+      folderAccess: (processKey, session) => {
+        const epoch = session.currentKernelEpochId(processKey)
+        return epoch ? options.processSandbox?.folderAccessForKernel?.(epoch) : undefined
+      },
       isRestartRecommended: (processKey, session) =>
         this.environmentOperations.isRestartRecommended(
           processKey,

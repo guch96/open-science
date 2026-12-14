@@ -374,8 +374,8 @@ describe('NotebookNetworkSandboxOwner', () => {
       setAccess,
       remove: vi.fn()
     }
-    const shutdown = vi.fn(async () => ({ reaped: true }))
-    const service = new LocalFsService(store, shutdown, (path, access, requestedPath) =>
+    const restrictWrites = vi.fn(async () => undefined)
+    const service = new LocalFsService(store, restrictWrites, (path, access, requestedPath) =>
       owner.preflightGrantedRoot(path, access, requestedPath)
     )
     // Mirror the native strict-ancestor policy so an unconditional resolve cannot hide drift.
@@ -397,7 +397,7 @@ describe('NotebookNetworkSandboxOwner', () => {
         'WINDOWS_ACL_POLICY_CONFLICT'
       )
       expect(upsert).not.toHaveBeenCalled()
-      expect(shutdown).not.toHaveBeenCalled()
+      expect(restrictWrites).not.toHaveBeenCalled()
       expect(roots).toEqual([])
 
       // A read-only grant under sessions does not create a writable conflict.
@@ -410,7 +410,7 @@ describe('NotebookNetworkSandboxOwner', () => {
         service.setGrantedRootAccess({ id: readOnly!.id, access: 'rw' })
       ).rejects.toThrow('WINDOWS_ACL_POLICY_CONFLICT')
       expect(setAccess).not.toHaveBeenCalled()
-      expect(shutdown).not.toHaveBeenCalled()
+      expect(restrictWrites).not.toHaveBeenCalled()
       expect(roots).toEqual([expect.objectContaining({ id: readOnly!.id, access: 'ro' })])
 
       // Ordinary external grants remain unaffected.
@@ -484,7 +484,7 @@ describe('NotebookNetworkSandboxOwner', () => {
       }),
       remove: vi.fn()
     }
-    const shutdown = vi.fn(async () => ({ reaped: true }))
+    const restrictWrites = vi.fn(async () => undefined)
     const owner = new NotebookNetworkSandboxOwner({
       resourceRoot: '/resources',
       platform: 'win32',
@@ -492,7 +492,7 @@ describe('NotebookNetworkSandboxOwner', () => {
       persistAlwaysAllow: vi.fn(),
       requestDecision: vi.fn()
     })
-    const service = new LocalFsService(store, shutdown, (path, access, requestedPath) =>
+    const service = new LocalFsService(store, restrictWrites, (path, access, requestedPath) =>
       owner.preflightGrantedRoot(path, access, requestedPath)
     )
 
@@ -503,7 +503,7 @@ describe('NotebookNetworkSandboxOwner', () => {
       expect(backend.isWindowsProtectionConfigured).not.toHaveBeenCalled()
       expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
       expect(store.setAccess).toHaveBeenCalledExactlyOnceWith('wsl', 'rw')
-      expect(shutdown).toHaveBeenCalledOnce()
+      expect(restrictWrites).not.toHaveBeenCalled()
     } finally {
       await owner.dispose()
     }
@@ -816,6 +816,73 @@ describe('NotebookNetworkSandboxOwner', () => {
     await expect(owner.preflightGrantedRoot('D:\\spss', 'rw')).rejects.toThrow(failure.message)
 
     await owner.dispose()
+  })
+
+  it('restricts only live writers and remembers the reduced access until exit', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-live-folder-'))
+    fixtureDirectories.push(fixtureRoot)
+    const restrict = vi.fn().mockResolvedValue(true)
+    const wrap = backend.wrap.getMockImplementation()!
+    backend.wrap.mockImplementationOnce(async (command) => ({
+      ...(await wrap(command)),
+      restrictFolderWrites: restrict
+    }))
+    const folder: GrantedLocalRoot = { id: 'x', name: 'x', path: 'D:\\data', access: 'rw' }
+    let roots = [folder]
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => roots,
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const launch = async (kernelEpochId: string) => {
+      const prepared = await owner.wrap({
+        executable: 'python.exe',
+        args: [],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: kernelEpochId,
+        projectId: 'project',
+        runtime: 'python',
+        kernelEpochId,
+        windowsProtectionRequired: true,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      prepared.beginSpawn!().started()
+      return prepared
+    }
+    const writer = await launch('A')
+    roots = []
+    const independent = await launch('B')
+    try {
+      expect(owner.folderAccessForKernel('A')?.roots).toEqual([folder])
+      const readOnly = { ...folder, id: 'new', access: 'ro' as const }
+      roots = [readOnly]
+      expect(owner.writeRestriction(folder.path)).toEqual({ unverifiedSessionIds: ['A'] })
+      await owner.restrictFolderWrites(folder.path)
+      await owner.restrictFolderWrites(folder.path)
+      expect(restrict).toHaveBeenCalledExactlyOnceWith(folder.path)
+      expect(owner.writeRestriction(folder.path)).toEqual({ unverifiedSessionIds: [] })
+      expect(owner.folderAccessForKernel('A')?.roots).toEqual([{ ...folder, access: 'ro' }])
+      expect(owner.folderAccessForKernel('B')?.roots).toEqual([])
+      await writer.cleanup('exit', { processesTerminated: true })
+      expect(owner.folderAccessForKernel('A')).toBeUndefined()
+      expect(owner.writeRestriction(folder.path)).toBeUndefined()
+      expect(owner.folderAccessForKernel('B')).toBeDefined()
+    } finally {
+      await writer.cleanup('exit', { processesTerminated: true })
+      await independent.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
   })
 
   it('refreshes a revoked folder during preparation and rejects late changes at spawn', async () => {

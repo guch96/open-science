@@ -80,7 +80,11 @@ import {
   type NotebookTrustBundleStatus
 } from './trust-bundle'
 import { getAppClaudeConfigDir } from '../settings/provider-env'
-import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../shared/local-fs'
+import {
+  sameLocalDirectory,
+  type GrantedLocalRoot,
+  type GrantedLocalRootAccess
+} from '../../shared/local-fs'
 import { kernelExecutableReadRoot } from './kernel-executor'
 import { windowsCondaPrefixForR } from '@aipoch/environment'
 import { rKernelProtocolProbe } from '@aipoch/environment'
@@ -411,6 +415,56 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   private lastStatusSignature: string | undefined
   private runtimeAccessQueue: Promise<void> = Promise.resolve()
   private runtimeAccessRevision = 0
+  private readonly liveFolderAccess = new Map<
+    string,
+    {
+      roots: GrantedLocalRoot[]
+      downgraded: Set<string>
+      restricted: boolean
+      sessionId: string
+      restrict?: (path: string) => Promise<boolean>
+    }
+  >()
+
+  folderAccessForKernel(epoch: string) {
+    const entry = this.liveFolderAccess.get(epoch)
+    if (!entry) return undefined
+    return {
+      roots: entry.roots.map((root) => ({ ...root })),
+      restricted: entry.restricted,
+      kernelEpochId: epoch
+    }
+  }
+
+  writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {
+    const unverified = new Set<string>()
+    let downgraded = false
+    for (const entry of this.liveFolderAccess.values()) {
+      const root = entry.roots.find((candidate) =>
+        sameLocalDirectory(candidate.path, path, this.platform)
+      )
+      if (!root) continue
+      if (root.access === 'rw') unverified.add(entry.sessionId)
+      if (entry.downgraded.has(root.id)) downgraded = true
+    }
+    return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
+  }
+
+  async restrictFolderWrites(path: string): Promise<void> {
+    await Promise.all(
+      Array.from(this.liveFolderAccess.values(), async (entry) => {
+        const root = entry.roots.find(
+          (candidate) =>
+            candidate.access === 'rw' && sameLocalDirectory(candidate.path, path, this.platform)
+        )
+        if (!root || !entry.restricted || !entry.restrict) return
+        if (await entry.restrict(root.path).catch(() => false)) {
+          root.access = 'ro'
+          entry.downgraded.add(root.id)
+        }
+      })
+    )
+  }
   private pendingRuntimeAccessChanges = 0
   private readonly cancelledRuntimeAccess = new Set<string>()
   private readonly windowsRuntime?: WindowsNotebookRuntimeManager
@@ -1132,6 +1186,17 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       throw preparationCause ?? error
     }
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
+    const epoch = invocation.kernelEpochId
+    const access =
+      epoch && includeExecutionRoots
+        ? {
+            roots: applicableGrantedRoots.map((root) => ({ ...root })),
+            downgraded: new Set<string>(),
+            restricted: restrictFolders === true,
+            sessionId: invocation.sessionId,
+            restrict: wrapped.restrictFolderWrites
+          }
+        : undefined
     // The cleanup capability retains its original filesystem identity even after disposal
     // removes the capacity index. A late retry must never fall back to deleting by path alone.
     let cleanupPromise: Promise<NotebookSandboxCleanupResult> | undefined
@@ -1177,6 +1242,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         )
         const backendComplete =
           sandboxCleanup.status === 'fulfilled' && cleanupComplete(sandboxCleanup.value)
+        if (backendComplete && epoch && this.liveFolderAccess.get(epoch) === access) {
+          this.liveFolderAccess.delete(epoch)
+        }
         if (retained) {
           retained.blocked = !(
             sandboxCleanup.status === 'fulfilled' &&
@@ -1276,7 +1344,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ? { requestProcessTreeTermination: wrapped.requestProcessTreeTermination }
         : {}),
       ...(wrapped.confirmProcessState ? { confirmProcessState: wrapped.confirmProcessState } : {}),
-      ...(windowsProtectionRequired !== undefined || readRevision
+      ...(windowsProtectionRequired !== undefined || readRevision || access
         ? {
             beginSpawn: () => {
               if (readRevision && revision !== readRevision()) {
@@ -1289,9 +1357,17 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
               ) {
                 throw new Error('R runtime access changed before startup. Retry the Notebook cell.')
               }
-              return (
-                wrapped.beginSpawn?.() ?? { started: () => undefined, notStarted: () => undefined }
-              )
+              const admission = wrapped.beginSpawn?.()
+              if (epoch && access) this.liveFolderAccess.set(epoch, access)
+              return {
+                started: () => admission?.started(),
+                notStarted: () => {
+                  if (epoch && this.liveFolderAccess.get(epoch) === access) {
+                    this.liveFolderAccess.delete(epoch)
+                  }
+                  admission?.notStarted()
+                }
+              }
             }
           }
         : wrapped.beginSpawn

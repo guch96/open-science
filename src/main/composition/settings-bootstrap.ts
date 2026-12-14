@@ -74,9 +74,6 @@ export async function composeSettingsBootstrap({
   notebookPolicyLifecycle: {
     current?: Pick<NotebookRuntimeService, 'shutdownAll'>
   }
-  shutdownNotebooksBeforePolicyChange: (
-    trigger: 'ca-bundle' | 'granted-roots'
-  ) => Promise<{ reaped: boolean }>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
   settingsService: SettingsService
   settingsSnapshotCommits: SettingsSnapshotCommitOwner
@@ -159,7 +156,7 @@ export async function composeSettingsBootstrap({
   } = {}
   const notebookPolicyLog = createLogger('notebook:policy')
   const shutdownNotebooksBeforePolicyChange = async (
-    trigger: 'ca-bundle' | 'granted-roots'
+    trigger: 'ca-bundle'
   ): Promise<{ reaped: boolean }> => {
     const operation = startDiagnosticOperation(notebookPolicyLog, {
       operation: 'notebook-policy-shutdown',
@@ -419,7 +416,6 @@ export async function composeSettingsBootstrap({
     networkProxyRuntime,
     grantedRootsRepositoryRef,
     notebookPolicyLifecycle,
-    shutdownNotebooksBeforePolicyChange,
     notebookNetworkSandbox,
     settingsService,
     settingsSnapshotCommits,
