@@ -259,13 +259,14 @@ const GrantFolderAccessDialogContent = ({
   useEffect(() => {
     if (!window.api?.localFs) return
     let cancelled = false
+    void window.api.localFs
+      .listDrives()
+      .then((items) => {
+        if (!cancelled) setDrives(items)
+      })
+      .catch(() => undefined)
     void (async () => {
-      const [fetchedRoots, fetchedDrives] = await Promise.all([
-        window.api.localFs.getRoots(),
-        // A drive-enumeration failure must not take the whole dialog down with it.
-        window.api.localFs.listDrives().catch(() => []),
-        refresh()
-      ])
+      const [fetchedRoots] = await Promise.all([window.api.localFs.getRoots(), refresh()])
       if (cancelled) return
       let initialDirectory = fetchedRoots.home
       if (initialPath && validateLocalPath(initialPath, platform) === undefined) {
@@ -287,7 +288,6 @@ const GrantFolderAccessDialogContent = ({
       if (cancelled) return
       setHome(fetchedRoots.home)
       setCwd(initialDirectory)
-      setDrives(fetchedDrives)
     })().catch((error: Error) => {
       if (!cancelled) setInitializationError(error.message)
     })
@@ -594,7 +594,7 @@ const GrantFolderAccessDialogContent = ({
             <span className="text-text-300" aria-hidden="true">
               ›
             </span>
-            {crumbs.length === 0 ? (
+            {cwd && crumbs.length === 0 ? (
               // At a drive root there are no segment crumbs; the current-location chip stands in
               // for the tail crumb.
               <CurrentCrumb

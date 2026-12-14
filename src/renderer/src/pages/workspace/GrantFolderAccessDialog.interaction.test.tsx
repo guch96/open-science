@@ -181,6 +181,23 @@ describe('GrantFolderAccessDialog', () => {
     expect(footer?.className).toContain('border-t border-border-300/90 px-5 py-3.5')
   })
 
+  it('keeps the selected folder when drive enumeration finishes late', async () => {
+    let finish!: (drives: typeof DRIVES) => void
+    vi.mocked(window.api.localFs.listDrives).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    renderDialog()
+    expect(document.body.querySelector('[data-testid="grant-access-crumb-current"]')).toBeNull()
+    await flush()
+    await click(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
+    await act(async () => finish(DRIVES))
+    expect(
+      document.body.querySelector('[data-testid="grant-access-crumb-current"]')?.textContent
+    ).toBe('Projects')
+  })
+
   it('lists the home subfolders on open', async () => {
     renderDialog()
     await flush()
