@@ -2,7 +2,8 @@ import { expect, type Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { createProjectDbClient } from '../../src/main/projects/prisma-client'
 import { KernelProcessLifecycleOwner } from '../../src/main/notebook/kernel-process-lifecycle.windows-posix'
 import { createRootNotebookLane, notebookLaneKey } from '../../src/main/notebook/lane-identity'
 import { test } from '../fixtures/electron-app'
@@ -71,6 +72,36 @@ const dismissMenus = async (page: Page): Promise<void> => {
   }
   await expect(page.getByRole('menu')).toHaveCount(0)
 }
+
+test('retains the grant when saving fails and removes it on retry', async ({ app }, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page, 'Save failure')
+  const path = await app.createTestDirectory('retry')
+  await choose(page, path, 'files')
+  await submit(page)
+  const [original] = await roots(page)
+  const db = createProjectDbClient(dirname(await app.isolatedDataRoot()))
+  const error = page.getByTestId('granted-root-error-toast')
+  try {
+    expect(await db.grantedLocalRoot.count({ where: { id: original.id } })).toBe(1)
+    await db.$executeRawUnsafe(
+      "CREATE TRIGGER reject_test_revoke BEFORE DELETE ON GrantedLocalRoot BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
+    )
+    await openFiles(page)
+    await manageFiles(page, original.id, path)
+    await page.getByTestId(`granted-root-remove-${original.id}`).click()
+    await expect(error).toContainText('Could not remove folder access.')
+    expect(await roots(page)).toEqual([original])
+    await page.screenshot({ path: info.outputPath('save-failed.png') })
+  } finally {
+    await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_test_revoke')
+    await db.$disconnect()
+  }
+  await error.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByTestId(`granted-root-${original.id}`)).toHaveCount(0)
+  expect(await roots(await app.restart())).toEqual([])
+})
 
 test('rejects a pending upgrade when another window revokes the grant', async ({ app }, info) => {
   await app.completeOnboarding()

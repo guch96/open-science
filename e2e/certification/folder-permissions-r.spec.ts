@@ -83,6 +83,20 @@ test('preserves a live R Notebook and its variables across shared folder changes
   )
   const pid = await readFile(before, 'utf8')
   expect(pid).toMatch(/^\d+$/u)
+  const progress = join(x, 'progress.txt')
+  const resume = join(x, 'resume.txt')
+  const running = cell(
+    'r-running',
+    `cat(identity, file=${JSON.stringify(progress)})
+for (i in 1:600) {
+  if (file.exists(${JSON.stringify(resume)})) break
+  Sys.sleep(0.1)
+}
+stopifnot(file.exists(${JSON.stringify(resume)}))
+value <- value + 1L
+cat(value, file=${JSON.stringify(progress)})`
+  )
+  await expect.poll(() => readFile(progress, 'utf8').catch(() => ''), { timeout: 30_000 }).toBe(pid)
   await openFiles(page)
   await page
     .getByTestId(`granted-root-${id}`)
@@ -95,6 +109,10 @@ test('preserves a live R Notebook and its variables across shared folder changes
     page.getByText('In standard mode, your system account may still allow reading and writing.')
   ).toBeVisible()
   await page.screenshot({ path: info.outputPath('r-revoked.png') })
+  expect(await readFile(progress, 'utf8')).toBe(pid)
+  await writeFile(resume, 'continue')
+  await running
+  expect(await readFile(progress, 'utf8')).toBe('42')
   for (let depth = 0; depth < 4 && (await page.getByRole('menu').count()); depth++) {
     await page.keyboard.press('Escape')
   }
@@ -104,7 +122,7 @@ test('preserves a live R Notebook and its variables across shared folder changes
   // In standard mode file I/O uses the Windows account. Check shared grants separately above.
   await cell(
     'r-after',
-    `stopifnot(identical(Sys.getpid(), identity), identical(value, 41L))\nvalue <- value + 1L\ncat(identity, value, sep=":", file=${JSON.stringify(after)})`
+    `stopifnot(identical(Sys.getpid(), identity), identical(value, 42L))\ncat(identity, value, sep=":", file=${JSON.stringify(after)})`
   )
   expect(await readFile(after, 'utf8')).toBe(`${pid}:42`)
   expect(await readFile(before, 'utf8')).toBe(pid)
