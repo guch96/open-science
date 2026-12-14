@@ -175,9 +175,13 @@ export class ShellCellSession {
   execute(request: NotebookShellProcessRequest): Promise<NotebookShellResult> {
     this.lastUsedAt = Date.now()
     let started = false
-    const next = this.tail.then(() => {
+    const next = this.tail.then(async () => {
       started = true
-      return this.run(request)
+      let result = await this.run(request)
+      if (!result.retryWithCurrentGrants) return result
+      result = await this.run(request)
+      delete result.retryWithCurrentGrants
+      return result
     })
     this.tail = next
       .catch(() => undefined)
@@ -445,6 +449,7 @@ export class ShellCellSession {
     let timer: ExecutionDeadline | undefined
     let connectionTimer: ReturnType<typeof setTimeout> | undefined
     let waitingForNetwork = false
+    let dispatchAttempted = false
     if (!this.child) this.lifetime = new AbortController()
     const abort = (): void => {
       this.lifetime.abort()
@@ -577,6 +582,7 @@ export class ShellCellSession {
         request.executionAdmission?.assertCurrent('dispatch')
         if (this.folderPermissionsCurrent?.() === false)
           throw new NotebookFolderPermissionsChangedError()
+        dispatchAttempted = true
         input.write(frame)
         this.lastCell = createNotebookCellPreview(request.command)
       }
@@ -638,6 +644,9 @@ export class ShellCellSession {
         stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: null,
+        ...(!dispatchAttempted && error instanceof NotebookFolderPermissionsChangedError
+          ? { retryWithCurrentGrants: true, kernelDispatched: false, executionStarted: false }
+          : {}),
         ...(request.signal?.aborted ? { cancelled: true } : {})
       }
     } finally {

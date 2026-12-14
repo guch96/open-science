@@ -35,7 +35,10 @@ import {
 import type { InstallRequest } from '../../shared/notebook-env'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
 import { buildNotebookKernelEnvironment, PIP_TRANSPORT_ENV_KEYS } from '@aipoch/environment'
-import type { NotebookProcessSandbox } from './process-sandbox'
+import {
+  NotebookFolderPermissionsChangedError,
+  type NotebookProcessSandbox
+} from './process-sandbox'
 import { kernelExecutableReadRoot } from './kernel-executable-read-root'
 
 type PackageProcessSandboxOptions = Readonly<{
@@ -262,7 +265,7 @@ const normalizeDarwinRepodataCachePermissions = (
 
 /** Routes manage_packages workers through the same network/filesystem boundary as Notebook code. */
 export const sandboxedPackageSpawn =
-  (options: PackageProcessSandboxOptions): InstallSpawn =>
+  (options: PackageProcessSandboxOptions, retryStaleGrants = true): InstallSpawn =>
   async (
     command,
     args,
@@ -336,12 +339,37 @@ export const sandboxedPackageSpawn =
     let started = false
     let spawnAttempted = false
     let ended = false
+    let cleanupAttempted = false
     let processesTerminated = false
     let spawnError: unknown
     try {
       spawnOptions?.signal?.throwIfAborted()
       endExecution = sandboxed.beginExecution?.()
-      admission = sandboxed.beginSpawn?.()
+      try {
+        admission = sandboxed.beginSpawn?.()
+      } catch (error) {
+        if (!(error instanceof NotebookFolderPermissionsChangedError) || !retryStaleGrants)
+          throw error
+        endExecution?.()
+        endExecution = undefined
+        cleanupAttempted = true
+        const proof = await sandboxed.cleanup('spawn-failed', {
+          processesTerminated: true,
+          processState: 'never-started'
+        })
+        if (!proof?.processesTerminated || !proof.networkClosed || !proof.temporaryResourcesRemoved)
+          throw error
+        return sandboxedPackageSpawn(options, false)(
+          command,
+          args,
+          env,
+          onChild,
+          onBeforeSpawn,
+          captureCondaJson,
+          requestedCwd,
+          spawnOptions
+        )
+      }
       const result = await defaultSpawn(
         sandboxed.executable,
         [...sandboxed.args],
@@ -447,19 +475,20 @@ export const sandboxedPackageSpawn =
     } finally {
       if (!started) admission?.notStarted()
       if (!ended) endExecution?.()
-      await Promise.resolve()
-        .then(() =>
-          sandboxed.cleanup(ended && spawnAttempted ? 'exit' : 'spawn-failed', {
-            processesTerminated: !spawnAttempted || processesTerminated,
-            ...(!spawnAttempted ? { processState: 'never-started' as const } : {}),
-            ...(spawnAttempted && sandboxed.confirmProcessTreeTermination
-              ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
-              : {})
+      if (!cleanupAttempted)
+        await Promise.resolve()
+          .then(() =>
+            sandboxed.cleanup(ended && spawnAttempted ? 'exit' : 'spawn-failed', {
+              processesTerminated: !spawnAttempted || processesTerminated,
+              ...(!spawnAttempted ? { processState: 'never-started' as const } : {}),
+              ...(spawnAttempted && sandboxed.confirmProcessTreeTermination
+                ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
+                : {})
+            })
+          )
+          .catch((error: unknown) => {
+            // Retain the original failure and its owned cleanup capability, including CHILD_UNCONFIRMED.
+            if (spawnError === undefined) throw error
           })
-        )
-        .catch((error: unknown) => {
-          // Retain the original failure and its owned cleanup capability, including CHILD_UNCONFIRMED.
-          if (spawnError === undefined) throw error
-        })
     }
   }
