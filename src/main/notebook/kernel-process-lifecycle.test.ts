@@ -62,6 +62,17 @@ describe('KernelProcessLifecycleOwner', () => {
     ])
     owner.complete(receipt, true)
     expect(restarted.previousFolderWriters()).toEqual([])
+    const legacy = owner.recordSpawned(
+      owner.beginSpawn({
+        laneKey: JSON.stringify(['project', 'B']),
+        processKey: 'repl',
+        kernelEpochId: 'old'
+      }),
+      { pid: 4243, posixBirthToken: 'fixture' }
+    )
+    expect(restarted.previousFolderWriters()).toEqual([
+      { receiptId: legacy.receiptId, sessionId: 'B', paths: [], unknown: true }
+    ])
   })
 
   afterEach(async () => {

@@ -100,6 +100,7 @@ export type NotebookSandboxInvocation = Readonly<{
 
 export type NotebookFolderWriter = { sessionId: string; paths: string[] }
 export type PriorNotebookFolderWriter = NotebookFolderWriter & {
+  unknown?: boolean
   receiptId: string
   proofToken?: string
 }

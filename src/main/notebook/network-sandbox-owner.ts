@@ -82,6 +82,7 @@ import {
 } from './trust-bundle'
 import { getAppClaudeConfigDir } from '../settings/provider-env'
 import {
+  localDirectoryContains,
   sameLocalDirectory,
   type GrantedLocalRoot,
   type GrantedLocalRootAccess
@@ -423,12 +424,15 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       downgraded: Set<string>
       restricted: boolean
       recovered?: boolean
+      unknown?: boolean
       sessionId: string
       restrict?: (path: string) => Promise<boolean>
     }
   >()
 
-  folderAccessForKernel(epoch: string) {
+  folderAccessForKernel(
+    epoch: string
+  ): import('../../shared/notebook').NotebookEnvironmentStatus['folderAccess'] {
     const entry = this.liveFolderAccess.get(epoch)
     if (!entry) return undefined
     return {
@@ -444,12 +448,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       if (entry.recovered && !active.has(id)) this.liveFolderAccess.delete(id)
     }
     if (!writers.length) return
-    for (const { receiptId, sessionId, paths, proofToken } of writers) {
+    for (const { receiptId, sessionId, paths, proofToken, unknown } of writers) {
       if (this.liveFolderAccess.has(receiptId)) continue
       this.liveFolderAccess.set(receiptId, {
         sessionId,
         roots: paths.map((path) => ({ path, id: path, name: '', access: 'rw' })),
         recovered: true,
+        unknown,
         restricted: Boolean(proofToken),
         downgraded: new Set(),
         restrict: proofToken
@@ -457,22 +462,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           : undefined
       })
     }
-    const revision = this.options.grantedRootsRevision?.()
-    const roots = await this.options.getGrantedLocalRoots?.()
-    for (const root of roots ?? []) {
-      if (
-        this.options.grantedRootsRevision &&
-        (revision === undefined || revision !== this.options.grantedRootsRevision())
-      )
-        return
-      if (root.access === 'ro') await this.restrictFolderWrites(root.path, true)
-    }
+    await this.reconcileReadOnlyFolders()
   }
 
   writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {
     const unverified = new Set<string>()
     let downgraded = false
     for (const entry of this.liveFolderAccess.values()) {
+      if (entry.unknown) unverified.add(entry.sessionId)
       const root = entry.roots.find((candidate) =>
         sameLocalDirectory(candidate.path, path, this.platform)
       )
@@ -483,7 +480,42 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
   }
 
-  async restrictFolderWrites(path: string, recoveredOnly = false): Promise<void> {
+  async restrictFolderWrites(path: string): Promise<void> {
+    await this.restrictWriters(path, false)
+    const hasChildWriter = [...this.liveFolderAccess.values()].some((entry) =>
+      entry.roots.some((root) => root.access === 'rw' && this.isChildFolder(path, root.path))
+    )
+    if (hasChildWriter) {
+      await this.reconcileReadOnlyFolders(path)
+    }
+  }
+
+  private isChildFolder(parent: string, path: string): boolean {
+    return (
+      !sameLocalDirectory(parent, path, this.platform) &&
+      localDirectoryContains(parent, path, this.platform)
+    )
+  }
+
+  private async reconcileReadOnlyFolders(parent?: string): Promise<void> {
+    const readRevision = this.options.grantedRootsRevision
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const revision = readRevision?.()
+      const roots = (await this.options.getGrantedLocalRoots?.()) ?? []
+      const current = (): boolean =>
+        !readRevision || (revision !== undefined && revision === readRevision())
+      const readOnly = roots.filter(
+        (root) => root.access === 'ro' && (!parent || this.isChildFolder(parent, root.path))
+      )
+      for (const root of readOnly.sort((a, b) => a.path.length - b.path.length)) {
+        if (!current()) break
+        await this.restrictWriters(root.path, !parent)
+      }
+      if (current()) return
+    }
+  }
+
+  private async restrictWriters(path: string, recoveredOnly: boolean): Promise<void> {
     await Promise.all(
       Array.from(this.liveFolderAccess.values(), async (entry) => {
         if (recoveredOnly && !entry.recovered) return
@@ -1374,7 +1406,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       env: wrapped.env,
       ...(wrapped.memoryProbe ? { memoryProbe: wrapped.memoryProbe } : {}),
       ...(wrapped.processTreeProof ? { processTreeProof: wrapped.processTreeProof } : {}),
-      ...(writerPaths?.length
+      ...(writerPaths
         ? { folderWrites: { sessionId: invocation.sessionId, paths: writerPaths } }
         : {}),
       ...(wrapped.confirmProcessTreeTermination
