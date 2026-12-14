@@ -113,6 +113,7 @@ import {
 import { mapLoopOutputs, type MappedFigure } from './loop-output-mapper'
 import { protectManagedRuntimeWrites } from './managed-runtime-guard'
 import {
+  NotebookFolderPermissionsChangedError,
   NotebookRuntimeAccessCancelledError,
   withNotebookSandboxProcessState,
   type NotebookProcessSandbox,
@@ -1242,7 +1243,16 @@ class NotebookKernelExecutor implements NotebookExecutor {
       this.killChildTracked(existing)
     }
 
-    const spawned = await this.spawnLoop(kind, env, request, generation, operation)
+    const start = () => this.spawnLoop(kind, env, request, generation, operation)
+    const spawned = await start().catch((error: unknown) => {
+      if (
+        !(error instanceof NotebookFolderPermissionsChangedError) ||
+        operation?.cleanupResult?.reaped === false
+      ) {
+        throw error
+      }
+      return start()
+    })
     const child = spawned.child
     const boundedOutput = createBoundedKernelOutput((error) => {
       if (this.procs.get(key) !== proc) return
