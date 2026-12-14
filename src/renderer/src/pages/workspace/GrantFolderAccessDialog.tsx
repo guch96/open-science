@@ -714,7 +714,8 @@ const GrantFolderAccessDialogContent = ({
                     ? t('Could not confirm the latest folder permissions.')
                     : t('Folder access could not be updated.')
               }
-              description={
+              diagnosticsLabel={t('Technical details')}
+              errorCode={
                 grantError === FOLDER_ACCESS_CHANGED || grantError === FOLDER_ACCESS_UNKNOWN
                   ? undefined
                   : grantError || undefined

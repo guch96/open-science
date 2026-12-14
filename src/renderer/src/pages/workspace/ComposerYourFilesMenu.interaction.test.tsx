@@ -306,6 +306,28 @@ describe('ComposerYourFilesMenu', () => {
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
   })
 
+  it('keeps another folder’s failure and collapsed details when a later removal succeeds', async () => {
+    const other = { ...ROOT, id: 'other', name: 'other', path: '/Users/roxi/other' }
+    const both = [ROOT, other]
+    useGrantedFoldersStore.setState({ roots: both })
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue(both)
+    removeGrantedRoot
+      .mockRejectedValueOnce(new Error('storage failure'))
+      .mockResolvedValueOnce([ROOT])
+    renderMenu()
+    await click(container.querySelector('[data-testid="granted-root-remove-root-1"]'))
+    await click(container.querySelector('[data-testid="granted-root-remove-other"]'))
+    expect(container.textContent).toContain('Removed shared access to other.')
+    const alert = container.querySelector('[data-testid="granted-root-error-toast"]')
+    expect(alert?.textContent).toContain(ROOT.name)
+    expect(alert?.querySelector('details')?.open).toBe(false)
+    expect(alert?.querySelector('details')?.textContent).toContain('storage failure')
+    await click(
+      [...container.querySelectorAll('button')].find((button) => button.textContent === 'Retry')
+    )
+    expect(removeGrantedRoot).toHaveBeenLastCalledWith(expect.objectContaining({ id: ROOT.id }))
+  })
+
   it('keeps failed access removal visible and retryable', async () => {
     removeGrantedRoot
       .mockRejectedValueOnce(new Error('permission store unavailable'))

@@ -600,7 +600,10 @@ describe('GrantFolderAccessDialog', () => {
       document.body.querySelector('[data-testid="grant-folder-access-dialog"]')?.textContent
     ).toContain(reason)
     expect(document.body.textContent).toContain('Folder access could not be updated.')
-    expect(document.body.querySelector('[data-testid="grant-access-error"] details')).toBeNull()
+    expect(
+      document.body.querySelector<HTMLDetailsElement>('[data-testid="grant-access-error"] details')
+        ?.open
+    ).toBe(false)
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
     expect(onGranted).not.toHaveBeenCalled()
   })
