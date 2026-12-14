@@ -27,11 +27,8 @@ import {
   type FolderGrantResult
 } from './GrantFolderAccessDialog'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
-import {
-  FolderAccessMenu,
-  FolderWriteRestriction,
-  useFolderAccessActions
-} from './project-files-granted-root-menu-row'
+import { FolderAccessMenu, FolderWriteRestriction } from './project-files-granted-root-menu-row'
+import { useFolderAccessActions } from './use-folder-access-actions'
 
 type DirListing =
   | { kind: 'loading' }

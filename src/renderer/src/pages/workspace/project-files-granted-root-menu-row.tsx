@@ -2,7 +2,6 @@ import { Check, CircleHelp, Ellipsis, Folder, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import {
   DropdownMenuItem,
@@ -13,22 +12,23 @@ import {
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorDetail } from '@/lib/error-detail'
-import {
-  FOLDER_ACCESS_CHANGED,
-  FOLDER_ACCESS_UNKNOWN,
-  useGrantedFoldersStore
-} from '@/stores/granted-folders-store'
 import { useSessionStore } from '@/stores/session-store'
-import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../shared/local-fs'
+import type { GrantedLocalRoot } from '../../../../shared/local-fs'
+import {
+  useRemainingAccess,
+  type useFolderAccessActions,
+  type Action
+} from './use-folder-access-actions'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 
-type Action = GrantedLocalRootAccess | 'remove'
-type Change = { root: GrantedLocalRoot; action: Action }
-
-export function FolderWriteRestriction({ root }: { root: GrantedLocalRoot }) {
+export function FolderWriteRestriction({
+  root
+}: {
+  root: GrantedLocalRoot
+}): React.JSX.Element | null {
   const { t } = useTranslation()
   const ids = root.writeRestriction?.unverifiedSessionIds
+  const remaining = useRemainingAccess(root)
   const titles = useSessionStore((state) =>
     ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
   )
@@ -48,89 +48,13 @@ export function FolderWriteRestriction({ root }: { root: GrantedLocalRoot }) {
           </details>
         </>
       ) : (
+        (remaining ??
         t(
           'New Notebooks can only read. Files already open for writing may still be written until closed.'
-        )
+        ))
       )}
     </InlineNotice>
   )
-}
-
-export function useFolderAccessActions() {
-  const { t } = useTranslation()
-  const [pending, setPending] = useState<Record<string, Action>>({})
-  const [result, setResult] = useState<Change & { error?: string }>()
-  const submit = async ({ root, action }: Change): Promise<void> => {
-    if (pending[root.id] || action === root.access) return
-    setResult(undefined)
-    setPending((current) => ({ ...current, [root.id]: action }))
-    try {
-      const store = useGrantedFoldersStore.getState()
-      if (action === 'remove') await store.remove(root.id, root)
-      else await store.setAccess(root.id, action, root)
-      setResult({ root, action })
-    } catch (error) {
-      setResult({ root, action, error: errorDetail(error) ?? '' })
-    } finally {
-      setPending((current) => {
-        const next = { ...current }
-        delete next[root.id]
-        return next
-      })
-    }
-  }
-  const changed = result?.error === FOLDER_ACCESS_CHANGED
-  const unknown = result?.error === FOLDER_ACCESS_UNKNOWN
-  const feedback =
-    result &&
-    (result.error !== undefined ? (
-      <div data-testid="granted-root-error-toast">
-        <ErrorNotice
-          role="alert"
-          title={
-            changed
-              ? t('Folder permissions changed. Review the current settings.')
-              : unknown
-                ? t('Could not confirm the latest folder permissions.')
-                : result.action === 'remove'
-                  ? t('Could not remove folder access.')
-                  : t('Could not change folder access.')
-          }
-          description={changed || unknown ? undefined : result.error}
-          primaryButton={
-            changed
-              ? undefined
-              : unknown
-                ? {
-                    label: t('Reload'),
-                    onClick: () =>
-                      void useGrantedFoldersStore
-                        .getState()
-                        .refresh()
-                        .then(() => setResult(undefined))
-                        .catch(() => undefined)
-                  }
-                : { label: t('Retry'), onClick: () => void submit(result) }
-          }
-          dismissButton={{ label: t('Close'), onClick: () => setResult(undefined) }}
-        />
-      </div>
-    ) : (
-      <div role="status" className="break-words px-2 py-1.5 text-xs text-muted-foreground">
-        {result.action === 'remove' ? (
-          <>
-            <div>{t('Removed shared access to {{name}}.', { name: result.root.name })}</div>
-            {t('Running Notebooks may retain their previous access until they exit.')}
-          </>
-        ) : (
-          t('Shared access to {{name}} is now {{mode}}.', {
-            name: result.root.name,
-            mode: result.action === 'ro' ? t('Read-only') : t('Read & write')
-          })
-        )}
-      </div>
-    ))
-  return { pending, submit, feedback, clear: () => setResult(undefined) }
 }
 
 type MenuProps = {
