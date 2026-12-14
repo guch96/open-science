@@ -50,11 +50,20 @@ export function useFolderAccessActions(): {
 } {
   const { t } = useTranslation()
   const [pending, setPending] = useState<Record<string, Action>>({})
-  const [result, setResult] = useState<Change & { error?: string }>()
+  const [result, setResult] = useState<Change>()
+  const [failures, setFailures] = useState<Record<string, Change & { error: string }>>({})
+  const dismiss = (id: string): void => {
+    setFailures((current) => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+  }
   const remaining = useRemainingAccess(result?.root)
   const submit = async ({ root, action }: Change): Promise<void> => {
     if (pending[root.id] || action === root.access) return
     setResult(undefined)
+    dismiss(root.id)
     setPending((current) => ({ ...current, [root.id]: action }))
     try {
       const store = useGrantedFoldersStore.getState()
@@ -62,7 +71,10 @@ export function useFolderAccessActions(): {
       else await store.setAccess(root.id, action, root)
       setResult({ root, action })
     } catch (error) {
-      setResult({ root, action, error: errorDetail(error) ?? '' })
+      setFailures((current) => ({
+        ...current,
+        [root.id]: { root, action, error: errorDetail(error) ?? '' }
+      }))
     } finally {
       setPending((current) => {
         const next = { ...current }
@@ -71,12 +83,11 @@ export function useFolderAccessActions(): {
       })
     }
   }
-  const changed = result?.error === FOLDER_ACCESS_CHANGED
-  const unknown = result?.error === FOLDER_ACCESS_UNKNOWN
-  const feedback =
-    result &&
-    (result.error !== undefined ? (
-      <div data-testid="granted-root-error-toast">
+  const alerts = Object.values(failures).map((failure) => {
+    const changed = failure.error === FOLDER_ACCESS_CHANGED
+    const unknown = failure.error === FOLDER_ACCESS_UNKNOWN
+    return (
+      <div key={failure.root.id} data-testid="granted-root-error-toast">
         <ErrorNotice
           role="alert"
           title={
@@ -84,11 +95,13 @@ export function useFolderAccessActions(): {
               ? t('Folder permissions changed. Review the current settings.')
               : unknown
                 ? t('Could not confirm the latest folder permissions.')
-                : result.action === 'remove'
+                : failure.action === 'remove'
                   ? t('Could not remove folder access.')
                   : t('Could not change folder access.')
           }
-          description={changed || unknown ? undefined : result.error}
+          description={failure.root.path}
+          errorCode={changed || unknown ? undefined : failure.error || undefined}
+          diagnosticsLabel={t('Technical details')}
           primaryButton={
             changed
               ? undefined
@@ -99,29 +112,38 @@ export function useFolderAccessActions(): {
                       void useGrantedFoldersStore
                         .getState()
                         .refresh()
-                        .then(() => setResult(undefined))
+                        .then(() => dismiss(failure.root.id))
                         .catch(() => undefined)
                   }
-                : { label: t('Retry'), onClick: () => void submit(result) }
+                : { label: t('Retry'), onClick: () => void submit(failure) }
           }
-          dismissButton={{ label: t('Close'), onClick: () => setResult(undefined) }}
+          dismissButton={{ label: t('Close'), onClick: () => dismiss(failure.root.id) }}
         />
       </div>
-    ) : (
-      <div role="status" className="break-words px-2 py-1.5 text-xs text-muted-foreground">
-        {result.action === 'remove' ? (
-          <>
-            <div>{t('Removed shared access to {{name}}.', { name: result.root.name })}</div>
-            {t('Running Notebooks may retain their previous access until they exit.')}
-          </>
-        ) : (
-          t('Shared access to {{name}} is now {{mode}}.', {
-            name: result.root.name,
-            mode: result.action === 'ro' ? t('Read-only') : t('Read & write')
-          })
-        )}
-        {result.action !== 'rw' && remaining && <div>{remaining}</div>}
-      </div>
-    ))
+    )
+  })
+  const success = result && (
+    <div role="status" className="break-words px-2 py-1.5 text-xs text-muted-foreground">
+      {result.action === 'remove' ? (
+        <>
+          <div>{t('Removed shared access to {{name}}.', { name: result.root.name })}</div>
+          {t('Running Notebooks may retain their previous access until they exit.')}
+        </>
+      ) : (
+        t('Shared access to {{name}} is now {{mode}}.', {
+          name: result.root.name,
+          mode: result.action === 'ro' ? t('Read-only') : t('Read & write')
+        })
+      )}
+      {result.action !== 'rw' && remaining && <div>{remaining}</div>}
+    </div>
+  )
+  const feedback =
+    alerts.length || success ? (
+      <>
+        {alerts}
+        {success}
+      </>
+    ) : undefined
   return { pending, submit, feedback, clear: () => setResult(undefined) }
 }
