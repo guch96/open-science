@@ -398,14 +398,24 @@ export const createSettingsPreferencesSlice = ({
         'Failed to set app icon variant'
       ),
 
-    setProjectFilesFilter: (filter) =>
-      runOptimisticWrite(
+    setProjectFilesFilter: async (filter) => {
+      const current = getState().projectFilesFilter
+      if (
+        filter?.sourceMode === 'local' &&
+        filter.localRootId &&
+        current?.sourceMode === 'local' &&
+        current.localRootId === filter.localRootId &&
+        !writeCoordinator.hasPending('projectFilesFilter')
+      )
+        return
+      await runOptimisticWrite(
         'projectFilesFilter',
         'projectFilesFilter',
         filter,
         () => getCommands().setProjectFilesFilter({ filter }),
         'Failed to set project files filter'
-      ),
+      )
+    },
 
     setDefaultPermissionProfile: (profile) =>
       runOptimisticWrite(

@@ -1,3 +1,4 @@
+import { NotebookSessionRootContext } from './notebook-folder-context'
 import { usesUploadReferences } from '../../../../shared/uploads'
 import { canDownloadArtifacts } from './browser-artifact-download'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
@@ -2309,7 +2310,9 @@ const WorkspacePage = ({
       }
     >
       <LibraryPreviewNavigationContext.Provider value={onOpenLibraryMention}>
-        <ImageEditingProvider>{content}</ImageEditingProvider>
+        <NotebookSessionRootContext.Provider value={activeNotebookReference?.notebookSessionRoot}>
+          <ImageEditingProvider>{content}</ImageEditingProvider>
+        </NotebookSessionRootContext.Provider>
       </LibraryPreviewNavigationContext.Provider>
     </LibraryReferenceActionsContext.Provider>
   )
