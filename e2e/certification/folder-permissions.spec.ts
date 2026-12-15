@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
@@ -9,70 +9,20 @@ import { createRootNotebookLane, notebookLaneKey } from '../../src/main/notebook
 import { test } from '../fixtures/electron-app'
 import { submitPromptViaUi } from '../fixtures/conversation'
 import { kernelRecoveryRequest } from '../fixtures/kernel-fence.mjs'
+import {
+  choose,
+  dismissMenus,
+  manageFiles,
+  openComposer,
+  openFiles,
+  roots,
+  submit
+} from './folder-access-helpers'
 import { createProject, sendPrompt } from './helpers'
 
 const mode = process.env.OPEN_SCIENCE_E2E_FOLDER_PERMISSIONS
 test.skip(process.platform !== 'win32' || !mode, 'Opt-in Windows folder permission certification.')
 test.setTimeout(300_000)
-
-const roots = (page: Page): Promise<import('../../src/shared/local-fs').GrantedLocalRoot[]> =>
-  page.evaluate(() => window.api.localFs.listGrantedRoots())
-
-const openFiles = async (page: Page): Promise<void> => {
-  const filter = page.getByRole('button', { name: 'Filter project files' })
-  if (!(await filter.isVisible()))
-    await page.getByRole('button', { name: 'Files', exact: true }).click()
-  await filter.click()
-  await expect(page.getByTestId('add-local-folder')).toBeVisible()
-}
-
-const openComposer = async (page: Page): Promise<void> => {
-  await page.getByTestId('composer-plus-trigger').click()
-  await page.getByTestId('composer-your-files-trigger').hover()
-  await expect(page.getByTestId('your-files-grant-folder')).toBeVisible()
-}
-
-const choose = async (page: Page, path: string, from: 'files' | 'composer'): Promise<void> => {
-  if (from === 'files') {
-    await openFiles(page)
-    await page.getByTestId('add-local-folder').click()
-  } else {
-    await openComposer(page)
-    await page.getByTestId('your-files-grant-folder').click()
-  }
-  const crumb = page.getByTestId('grant-access-crumb-current')
-  await expect(
-    page.getByText("Your home folder itself can't be granted", { exact: false })
-  ).toBeVisible({ timeout: 60_000 })
-  await crumb.click()
-  const input = page.getByRole('textbox', { name: 'Folder path' })
-  await input.fill(path)
-  await input.press('Enter')
-  await expect(crumb).toHaveText(basename(path))
-  await expect(page.getByTestId('grant-access-grant')).toBeEnabled()
-}
-
-const submit = async (page: Page): Promise<void> => {
-  await page.getByTestId('grant-access-grant').click()
-  await expect(page.getByTestId('grant-folder-access-dialog')).toBeHidden()
-}
-
-const manageFiles = async (page: Page, id: string, path: string): Promise<void> => {
-  const row = page.getByTestId(`granted-root-${id}`)
-  await row.getByLabel(`Manage access for ${basename(path)}`).click()
-  const menu = page
-    .getByRole('menu')
-    .filter({ has: page.getByTestId(`granted-root-remove-${id}`) })
-    .last()
-  await expect(menu).toBeVisible()
-}
-
-const dismissMenus = async (page: Page): Promise<void> => {
-  for (let depth = 0; depth < 4 && (await page.getByRole('menu').count()); depth++) {
-    await page.keyboard.press('Escape')
-  }
-  await expect(page.getByRole('menu')).toHaveCount(0)
-}
 
 test('deduplicates a Windows path alias and keeps help separate from revoke', async ({
   app
