@@ -864,6 +864,36 @@ describe('NotebookNetworkSandboxOwner', () => {
     }
   })
 
+  it.each(['darwin', 'linux'] as const)(
+    'retains a surviving writer across recovery and regrant on %s until its receipt exits',
+    async (platform) => {
+      const path = '/data/results'
+      const root: GrantedLocalRoot = { id: 'original', name: 'results', path, access: 'ro' }
+      const writers = [{ sessionId: 'A', paths: [path], receiptId: 'old' }]
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: '/resources',
+        platform,
+        getGrantedLocalRoots: async () => [root],
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      try {
+        owner.trackPriorFolderWriters(writers)
+        root.id = 'replacement'
+        root.access = 'rw'
+        await owner.recoverFolderWrites(writers)
+        root.access = 'ro'
+        await owner.restrictFolderWrites(path)
+        expect(owner.writeRestriction(path)).toEqual({ unverifiedSessionIds: ['A'] })
+        await owner.recoverFolderWrites([])
+        expect(owner.writeRestriction(path)).toBeUndefined()
+      } finally {
+        await owner.dispose()
+      }
+    }
+  )
+
   it('recovers only surviving writers of current read-only folders and retries only unconfirmed restrictions', async () => {
     const path = 'D:\\data'
     const root: GrantedLocalRoot = { id: 'x', name: 'x', path, access: 'ro' }

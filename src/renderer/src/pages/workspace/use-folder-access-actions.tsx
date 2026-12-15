@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/lib/error-detail'
@@ -7,7 +7,7 @@ import {
   FOLDER_ACCESS_UNKNOWN,
   useGrantedFoldersStore
 } from '@/stores/granted-folders-store'
-import { useSessionStore } from '@/stores/session-store'
+import { NotebookSessionRootContext } from './notebook-folder-context'
 import { useSettingsStore } from '@/stores/settings-store'
 import { effectiveLocalRoot } from '../../../../shared/local-fs'
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../shared/local-fs'
@@ -21,9 +21,8 @@ export function useRemainingAccess(
 ): string | undefined {
   const { t } = useTranslation()
   const roots = useGrantedFoldersStore((state) => state.roots)
-  const workspace = useSessionStore(
-    (state) => state.sessions.find((session) => session.id === state.selectedSessionId)?.cwd
-  )
+  // The interpreter can write to the Notebook session root independently of shared grants.
+  const workspace = useContext(NotebookSessionRootContext)
   const restricted = useSettingsStore((state) => state.notebookFolderRestrictionEnabled)
   if (!root) return undefined
   const platform = window.api?.platform ?? ''

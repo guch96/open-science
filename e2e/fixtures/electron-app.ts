@@ -482,7 +482,12 @@ type ElectronApp = {
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   interceptNextFolderRequest: (
-    fault: 'delay-upgrade' | 'delay-revoke' | 'lose-revoke-reply' | 'disconnect-listing'
+    fault:
+      | 'delay-downgrade-reply'
+      | 'delay-upgrade'
+      | 'delay-revoke'
+      | 'lose-revoke-reply'
+      | 'disconnect-listing'
   ) => Promise<JSHandle<{ reached: boolean; release: () => void }>>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
   restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
@@ -1354,10 +1359,16 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async interceptNextFolderRequest(
-    fault: 'delay-upgrade' | 'delay-revoke' | 'lose-revoke-reply' | 'disconnect-listing'
+    fault:
+      | 'delay-downgrade-reply'
+      | 'delay-upgrade'
+      | 'delay-revoke'
+      | 'lose-revoke-reply'
+      | 'disconnect-listing'
   ): Promise<JSHandle<{ reached: boolean; release: () => void }>> {
     return this.runningApplication.evaluateHandle(({ ipcMain }, fault) => {
       const channel = {
+        'delay-downgrade-reply': 'local-fs:granted-roots:set-access',
         'delay-upgrade': 'local-fs:granted-roots:set-access',
         'delay-revoke': 'local-fs:granted-roots:remove',
         'lose-revoke-reply': 'local-fs:granted-roots:remove',
@@ -1384,8 +1395,12 @@ class ElectronAppHarness implements ElectronApp {
           await gate.promise
           return original(...args)
         }
-        await original(...args)
+        const result = await original(...args)
         probe.reached = true
+        if (fault === 'delay-downgrade-reply') {
+          await gate.promise
+          return result
+        }
         throw new Error('Fixture lost folder change acknowledgement')
       })
       return probe

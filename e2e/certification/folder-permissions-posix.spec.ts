@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { realpath, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, realpath, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type ElectronApp } from '../fixtures/electron-app'
 import { submitPromptViaUi } from '../fixtures/conversation'
@@ -12,7 +12,7 @@ import {
   roots,
   submit
 } from './folder-access-helpers'
-import { createProject, sendPrompt } from './helpers'
+import { createProject, sendPrompt, sendReviewedPrompt } from './helpers'
 
 const interpreter = process.env.OPEN_SCIENCE_TEST_PYTHON
 test.skip(
@@ -32,6 +32,7 @@ async function prepare(app: ElectronApp): Promise<{
   id: string
   grant: () => Promise<string>
   idle: () => Promise<void>
+  cell: (stage: string, code: string) => Promise<void>
   bind: () => Promise<void>
 }> {
   await app.completeOnboarding()
@@ -78,13 +79,6 @@ async function prepare(app: ElectronApp): Promise<{
     )
     await idle()
   }
-  return { page, projectId, runtimeId, folder, csv, id, grant, idle, bind }
-}
-
-test('applies a read-only grant to new and individually restarted Notebooks', async ({
-  app
-}, info) => {
-  const { page, projectId, folder, csv, id, bind, idle } = await prepare(app)
   const cell = async (stage: string, code: string): Promise<void> => {
     await sendPrompt(
       page,
@@ -94,7 +88,71 @@ test('applies a read-only grant to new and individually restarted Notebooks', as
     )
     await idle()
   }
+  return { page, projectId, runtimeId, folder, csv, id, grant, idle, bind, cell }
+}
+
+async function restartCurrent(page: Page): Promise<void> {
+  if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
+    await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
+  const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
+  await expect(differences).toBeVisible()
+  if (!(await differences.getByRole('button', { name: 'Restart this Notebook…' }).isVisible()))
+    await differences.getByText('View differences').click()
+  await differences.getByRole('button', { name: 'Restart this Notebook…' }).click()
+  await page.getByRole('button', { name: 'Restart this Notebook', exact: true }).click()
+  await expect(differences).toBeHidden({ timeout: 30000 })
+}
+
+test('applies a read-only grant to new and individually restarted Notebooks', async ({
+  app
+}, info) => {
+  const { page, projectId, folder, csv, id, bind, cell, idle } = await prepare(app)
   const session = page.getByTestId('workspace-file-drop-zone')
+  const matrix = async (name: string, writable: boolean): Promise<void> => {
+    const dir = join(folder, name)
+    await mkdir(dir)
+    const files = ['append', 'overwrite', 'delete', 'rename', 'target', 'temporary']
+    for (const file of files) await writeFile(join(dir, file), file)
+    const code = `from pathlib import Path
+d = Path(${JSON.stringify(dir)})
+assert (d/'target').read_text() == 'target'
+operations = [lambda: (d/'append').open('a').close(),
+              lambda: (d/'created').write_text('new'),
+              lambda: (d/'overwrite').write_text('changed'),
+              lambda: (d/'delete').unlink(),
+              lambda: (d/'rename').rename(d/'renamed'),
+              lambda: (d/'temporary').replace(d/'target')]
+for operation in operations:
+    try: operation()
+    except OSError as e:
+        assert e.errno in (1, 13, 30), e
+        allowed = False
+    else: allowed = True
+    assert allowed == ${writable ? 'True' : 'False'}
+print('checked')`
+    await sendReviewedPrompt(
+      page,
+      `Matrix.\n${kernelRecoveryRequest}${JSON.stringify({ stage: name, code })}`,
+      `Windows Notebook ${name}:`,
+      [code],
+      60000
+    )
+    await idle()
+    const actual: Record<string, string> = {}
+    for (const file of await readdir(dir)) actual[file] = await readFile(join(dir, file), 'utf8')
+    expect(actual).toEqual(
+      writable
+        ? {
+            append: 'append',
+            created: 'new',
+            overwrite: 'changed',
+            renamed: 'rename',
+            target: 'temporary'
+          }
+        : Object.fromEntries(files.map((file) => [file, file]))
+    )
+    await writeFile(info.outputPath(`${name}.json`), JSON.stringify(actual))
+  }
   // Linux PID namespaces can reuse the same PID. Include starttime (proc stat field 22).
   const init = `from pathlib import Path
 import os, sys
@@ -116,7 +174,7 @@ print(identity)`
   await openFiles(page)
   await manageFiles(page, id, folder)
   const notice = 'Existing Notebooks may still create, modify or delete files.'
-  await page.getByLabel('Help for Read-only').press('Enter')
+  await page.getByLabel('Help for Read-only').hover()
   await expect(page.getByRole('tooltip').filter({ hasText: notice })).toBeVisible()
   await dismissMenus(page)
   expect(await roots(page)).toMatchObject([{ id, access: 'rw' }])
@@ -136,6 +194,7 @@ with p.open('a') as f: f.write('-reopened')
 print(value+1)`
   )
   expect(await readFile(csv, 'utf8')).toBe('seed-open-reopened')
+  await matrix('oldwriter', true)
   const check = `${init}
 assert 'value' not in globals()
 assert p.read_text() == 'seed-open-reopened'
@@ -148,16 +207,12 @@ print(process_identity())`
   await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
   await bind()
   await cell('fresh', check)
+  await matrix('newreader', false)
   await page.locator(`[data-session-id="${original}"] [data-slot="session-open-button"]`).click()
   await expect(session).toHaveAttribute('data-session-id', original)
-  if (!(await page.getByTestId('notebook-cells').filter({ visible: true }).count()))
-    await page.getByRole('button', { name: 'Open notebook', exact: true }).click()
-  const differences = page.getByTestId('notebook-folder-differences').filter({ visible: true })
-  await differences.getByText('View differences').click()
-  await differences.getByRole('button', { name: 'Restart this Notebook…' }).click()
-  await page.getByRole('button', { name: 'Restart this Notebook', exact: true }).click()
-  await expect(differences).toBeHidden({ timeout: 30000 })
+  await restartCurrent(page)
   await cell('restarted', check)
+  await matrix('restartedreader', false)
   const history = await app.readNotebookFixtureRuns(projectId, original)
   const output = (stage: string): string =>
     history.find((run) => run.cellId === stage)!.text.stdout.trim()
@@ -236,3 +291,150 @@ print('denied')`
     expect(await roots(await app.restart())).toMatchObject([{ id: replacement, access: 'rw' }])
   })
 }
+
+test('tracks each old writer until its individual restart', async ({ app }, info) => {
+  const { page, folder, csv, id, bind, cell } = await prepare(app)
+  const session = page.getByTestId('workspace-file-drop-zone')
+  const writer = async (name: string): Promise<string> => {
+    await bind()
+    await cell(
+      name,
+      `from pathlib import Path
+p = Path(${JSON.stringify(csv)})
+value = '${name}'
+with p.open('a') as f: f.write(value)`
+    )
+    return (await session.getAttribute('data-session-id'))!
+  }
+  const a = await writer('first')
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  const b = await writer('second')
+  expect(a).not.toBe(b)
+  await openFiles(page)
+  await manageFiles(page, id, folder)
+  await page.getByTestId(`granted-root-make-read-only-${id}`).click()
+  const warning = page
+    .getByRole('status')
+    .filter({ hasText: 'Existing Notebooks may still create' })
+  const writers = async (): Promise<string[]> =>
+    (await roots(page))[0].writeRestriction?.unverifiedSessionIds.sort() ?? []
+  await expect(warning).toBeVisible()
+  await expect.poll(writers).toEqual([a, b].sort())
+  await dismissMenus(page)
+  await restartCurrent(page)
+  await expect.poll(writers).toEqual([a])
+  await page.locator(`[data-session-id="${a}"] [data-slot="session-open-button"]`).click()
+  await expect(session).toHaveAttribute('data-session-id', a)
+  await cell(
+    'unchanged',
+    `assert value == 'first'
+with p.open('a') as f: f.write('-still-live')`
+  )
+  expect(await readFile(csv, 'utf8')).toBe('seedfirstsecond-still-live')
+  await openFiles(page)
+  await expect(warning).toBeVisible()
+  await warning.getByText('Affected conversations').click()
+  await page.screenshot({ path: info.outputPath('one-writer.png') })
+  await dismissMenus(page)
+  await restartCurrent(page)
+  await expect.poll(writers).toEqual([])
+  await openFiles(page)
+  await expect(page.getByTestId(`granted-root-${id}`)).toBeVisible()
+  await expect(warning).toHaveCount(0)
+})
+
+test('distinguishes Notebook workspace writes from the conversation directory', async ({
+  app
+}, info) => {
+  const { page, projectId, bind, cell } = await prepare(app)
+  await bind()
+  await cell('init', 'from pathlib import Path')
+  const { cwd, notebook } = await page.evaluate(async (projectId) => {
+    const session = (await window.api.sessions.loadAll()).sessions.find(
+      (s) => s.projectId === projectId
+    )!
+    const ref = await window.api.notebook.getReference({
+      projectId,
+      sessionId: session.id,
+      workspaceCwd: session.cwd
+    })
+    return { cwd: session.cwd, notebook: ref!.notebookSessionRoot }
+  }, projectId)
+  for (const base of [cwd, notebook]) {
+    const independent = base === notebook
+    const folder = join(await realpath(base), 'workspace-data')
+    await mkdir(folder)
+    await choose(page, folder, 'files')
+    await page.getByRole('radio', { name: 'Read & write' }).click()
+    await submit(page)
+    await dismissMenus(page)
+    const id = (await roots(page)).find((entry) => entry.path === folder)!.id
+    for (const action of ['make-read-only', 'remove']) {
+      await openFiles(page)
+      await manageFiles(page, id, folder)
+      await page.getByTestId(`granted-root-${action}-${id}`).click()
+      await expect
+        .poll(async () => (await roots(page)).find((entry) => entry.id === id)?.access)
+        .toBe(action === 'remove' ? undefined : 'ro')
+      const notice = page
+        .getByText('The current workspace still allows reading and writing.')
+        .first()
+      if (independent) await expect(notice).toBeVisible()
+      else await expect(notice).toBeHidden()
+      const stage = `${independent ? 'notebook' : 'conversation'}-${action}`
+      await page.screenshot({ path: info.outputPath(`${stage}.png`) })
+      await dismissMenus(page)
+      const target = join(folder, action)
+      await cell(
+        stage,
+        `target = Path(${JSON.stringify(target)})
+try: target.write_text('workspace')
+except OSError as e: assert e.errno in (1,2,13,30), e`
+      )
+      if (independent) expect(await readFile(target, 'utf8')).toBe('workspace')
+      else expect(await readdir(folder)).toEqual([])
+    }
+  }
+})
+
+test('keeps a replacement grant after a delayed downgrade reply and a crash', async ({ app }) => {
+  const { page, folder, id, csv, bind, cell } = await prepare(app)
+  await bind()
+  await cell('before', `import os\nidentity = os.getpid()\nvalue = 41`)
+  const other = await app.openAdditionalRenderer()
+  await createProject(other, 'Replacement grant')
+  await openFiles(page)
+  await manageFiles(page, id, folder)
+  const gate = await app.interceptNextFolderRequest('delay-downgrade-reply')
+  try {
+    await page.getByTestId(`granted-root-make-read-only-${id}`).click()
+    await expect.poll(() => gate.evaluate((state) => state.reached)).toBe(true)
+    expect(await roots(other)).toMatchObject([{ id, access: 'ro' }])
+    await openFiles(other)
+    await manageFiles(other, id, folder)
+    await other.getByTestId(`granted-root-remove-${id}`).click()
+    await expect(other.getByTestId(`granted-root-${id}`)).toHaveCount(0)
+    await dismissMenus(other)
+    await choose(other, folder, 'files')
+    await other.getByRole('radio', { name: 'Read & write' }).click()
+    await submit(other)
+  } finally {
+    await gate.evaluate((state) => state.release())
+  }
+  const [replacement] = await roots(other)
+  expect(replacement.id).not.toBe(id)
+  expect(replacement.access).toBe('rw')
+  await dismissMenus(page)
+  await openFiles(page)
+  await expect(page.getByTestId(`granted-root-${replacement.id}`)).toContainText('Read & write')
+  await dismissMenus(page)
+  await cell(
+    'after',
+    `assert identity == os.getpid() and value+1 == 42\nwith open(${JSON.stringify(csv)},'a') as f: f.write('-live')`
+  )
+  expect(await readFile(csv, 'utf8')).toBe('seed-live')
+  expect(await roots(await app.restartAfterCrash({ force: true }))).toMatchObject([
+    { id: replacement.id, access: 'rw' }
+  ])
+})

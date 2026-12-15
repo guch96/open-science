@@ -2072,7 +2072,7 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
           <NotebookFolderDifferences
             key={folderEnvironment.folderAccess?.kernelEpochId}
             environment={folderEnvironment}
-            workspace={item.notebook.workspaceCwd}
+            workspace={item.notebook.notebookSessionRoot}
             restarting={isRestarting}
             onRestart={(target) => void handleRestart(target)}
           />
