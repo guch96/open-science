@@ -156,7 +156,33 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
 }
 
 describe('ComposerYourFilesMenu', () => {
-  it('keeps the warning on the affected folder until all old writers are restricted', () => {
+  it.each(['darwin', 'linux'])(
+    'explains retained write access on %s until the last writer exits',
+    (platform) => {
+      Object.assign(window.api, { platform })
+      useGrantedFoldersStore.setState({
+        roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+      })
+      renderMenu()
+      const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+      expect(row.textContent).toContain('This grant gives new Notebooks read-only access.')
+      expect(row.textContent).toContain(
+        'Existing Notebooks may still create, modify or delete files.'
+      )
+      expect(row.textContent).toContain('Restart each affected Notebook when idle')
+      expect(row.textContent).toContain('session-b')
+      expect(row.textContent).not.toContain('Files already open for writing')
+      act(() => useGrantedFoldersStore.setState({ roots: [ROOT] }))
+      expect(row.textContent).not.toContain('Existing Notebooks')
+      expect(row.textContent).toContain('Read-only')
+    }
+  )
+
+  it.each([
+    ['win32', 'In standard mode, your system account'],
+    [undefined, 'Files already open for writing']
+  ])('keeps the warning until all old writers are restricted on %s', (platform, explanation) => {
+    Object.assign(window.api, { platform })
     useGrantedFoldersStore.setState({
       roots: [{ ...ROOT, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
     })
@@ -170,7 +196,7 @@ describe('ComposerYourFilesMenu', () => {
       })
     )
     expect(row.textContent).not.toContain('Existing Notebooks may still create or modify files.')
-    expect(row.textContent).toContain('Files already open for writing')
+    expect(row.textContent).toContain(explanation)
   })
 
   it('renders the trigger and granted roots with their access badges', () => {

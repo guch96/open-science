@@ -21,6 +21,17 @@ import {
 } from './use-folder-access-actions'
 import { grantedRootAccessBadgeClassName } from './granted-root-access-badge'
 
+function useRetainedWriteNotice(): string | undefined {
+  const { t } = useTranslation()
+  const platform = window.api?.platform
+  if (platform === 'darwin' || platform === 'linux') {
+    return t(
+      'This grant gives new Notebooks read-only access. Existing Notebooks may still create, modify or delete files. Restart each affected Notebook when idle to apply the change.'
+    )
+  }
+  return undefined
+}
+
 export function FolderWriteRestriction({
   root
 }: {
@@ -29,10 +40,11 @@ export function FolderWriteRestriction({
   const { t } = useTranslation()
   const ids = root.writeRestriction?.unverifiedSessionIds
   const remaining = useRemainingAccess(root)
+  const retained = useRetainedWriteNotice()
   const titles = useSessionStore((state) =>
     ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
   )
-  if (root.access !== 'ro' || !ids) return null
+  if (root.access !== 'ro' || !ids || (retained && !ids.length)) return null
   return (
     <InlineNotice
       role="status"
@@ -41,7 +53,9 @@ export function FolderWriteRestriction({
     >
       {ids.length ? (
         <>
-          {t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
+          {retained ??
+            t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
+          {retained && remaining && <div>{remaining}</div>}
           <details>
             <summary className="cursor-pointer">{t('Affected conversations')}</summary>
             {titles}
@@ -66,6 +80,7 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
   const { t } = useTranslation()
   const [help, setHelp] = useState<Action>()
   const remaining = useRemainingAccess(root)
+  const retained = useRetainedWriteNotice()
   const pending = actions.pending[root.id]
   const item = (
     action: Action,
@@ -142,9 +157,10 @@ export function FolderAccessMenu({ root, actions }: MenuProps): React.JSX.Elemen
           'ro',
           t('Read-only'),
           [
-            t(
-              'New Notebooks can only read. Files already open for writing may still be written until closed.'
-            ),
+            retained ??
+              t(
+                'New Notebooks can only read. Files already open for writing may still be written until closed.'
+              ),
             remaining
           ]
             .filter(Boolean)
