@@ -156,6 +156,24 @@ const renderMenu = (onInsertFileReference = vi.fn()): ReturnType<typeof vi.fn> =
 }
 
 describe('ComposerYourFilesMenu', () => {
+  it('keeps writable parent access visible after the last writer exits', () => {
+    Object.assign(window.api, { platform: 'win32' })
+    const parent: GrantedLocalRoot = { id: 'parent', name: 'Lab', path: 'D:\\Lab', access: 'rw' }
+    const child = { ...ROOT, path: 'D:\\Lab\\data' }
+    useGrantedFoldersStore.setState({
+      roots: [parent, { ...child, writeRestriction: { unverifiedSessionIds: ['session-b'] } }]
+    })
+    renderMenu()
+    const row = container.querySelector('[data-testid="your-files-root-root-1"]')!
+    expect(row.textContent).toContain('session-b')
+    expect(row.textContent).toContain('Access through Lab: Read & write.')
+    act(() => useGrantedFoldersStore.setState({ roots: [parent, child] }))
+    expect(row.textContent).not.toContain('session-b')
+    expect(row.textContent).toContain('Access through Lab: Read & write.')
+    act(() => useGrantedFoldersStore.setState({ roots: [child] }))
+    expect(row.textContent).not.toContain('Access through Lab')
+  })
+
   it.each(['darwin', 'linux'])(
     'explains retained write access on %s until the last writer exits',
     (platform) => {

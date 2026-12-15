@@ -39,23 +39,24 @@ export function FolderWriteRestriction({
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const ids = root.writeRestriction?.unverifiedSessionIds
-  const remaining = useRemainingAccess(root)
   const retained = useRetainedWriteNotice()
+  const hasRestriction = ids && (ids.length > 0 || !retained)
+  const remaining = useRemainingAccess(root, hasRestriction ? 'all' : 'writable-grants')
   const titles = useSessionStore((state) =>
     ids?.map((id) => state.sessions.find((session) => session.id === id)?.title || id).join(', ')
   )
-  if (root.access !== 'ro' || !ids || (retained && !ids.length)) return null
+  if (root.access !== 'ro' || (!hasRestriction && !remaining)) return null
   return (
     <InlineNotice
       role="status"
-      level={ids.length ? 'warning' : 'info'}
+      level={ids?.length ? 'warning' : 'info'}
       className="px-2 py-1 break-words"
     >
-      {ids.length ? (
+      {ids?.length ? (
         <>
           {retained ??
             t('Shared access is read-only. Existing Notebooks may still create or modify files.')}
-          {retained && remaining && <div>{remaining}</div>}
+          {remaining && <div>{remaining}</div>}
           <details>
             <summary className="cursor-pointer">{t('Affected conversations')}</summary>
             {titles}

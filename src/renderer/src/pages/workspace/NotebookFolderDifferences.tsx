@@ -9,6 +9,7 @@ import {
   type GrantedLocalRoot
 } from '../../../../shared/local-fs'
 import type { NotebookEnvironmentStatus } from '../../../../shared/notebook'
+import { environmentLabel } from './notebook-cell-utils'
 
 export function NotebookFolderDifferences({
   environment,
@@ -100,9 +101,16 @@ export function NotebookFolderDifferences({
       <ConfirmActionDialog
         open={confirm}
         title={t('Restart this Notebook?')}
-        description={t(
-          'Restarting clears the variables in this Notebook. Saved files and results are kept.'
-        )}
+        description={
+          environment.kind === 'r'
+            ? t(
+                'Restarting {{environment}} clears its live variables and loaded packages after current execution finishes. Saved files and Notebook history are kept.',
+                { environment: environmentLabel(environment.environment ?? 'default-r') }
+              )
+            : t(
+                'Restarting clears the variables in this Notebook. Saved files and results are kept.'
+              )
+        }
         cancelLabel={t('Cancel')}
         confirmLabel={t('Restart this Notebook')}
         onCancel={() => setConfirm(false)}

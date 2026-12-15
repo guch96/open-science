@@ -15,7 +15,10 @@ import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../../share
 export type Action = GrantedLocalRootAccess | 'remove'
 type Change = { root: GrantedLocalRoot; action: Action }
 
-export function useRemainingAccess(root?: GrantedLocalRoot): string | undefined {
+export function useRemainingAccess(
+  root?: GrantedLocalRoot,
+  scope: 'all' | 'writable-grants' = 'all'
+): string | undefined {
   const { t } = useTranslation()
   const roots = useGrantedFoldersStore((state) => state.roots)
   const workspace = useSessionStore(
@@ -31,6 +34,7 @@ export function useRemainingAccess(root?: GrantedLocalRoot): string | undefined 
   )
   if (workspace && effectiveLocalRoot(root.path, [{ ...root, path: workspace }], platform))
     return t('The current workspace still allows reading and writing.')
+  if (scope === 'writable-grants' && parent?.access !== 'rw') return undefined
   if (parent)
     return t('Access through {{name}}: {{mode}}.', {
       name: parent.name,

@@ -60,7 +60,8 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
 
   // Only invalidate. Each window reads its own profile and waits for any in-flight reply first.
   const invalidate = (): void => {
-    if (!get().loaded) return
+    if (!get().loaded && refreshSequence === 0) return
+    refreshSequence += 1
     void mutationQueue.then(() => get().refresh()).catch(() => undefined)
   }
   channel?.addEventListener('message', invalidate)
@@ -71,9 +72,13 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
     return roots
   }
 
-  const applyMutation = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
+  const notifyMutation = (): void => {
     mutationRevision += 1
     channel?.postMessage('refresh')
+  }
+
+  const applyMutation = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
+    notifyMutation()
     return apply(roots)
   }
 
@@ -91,6 +96,8 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
         if (!path || expected === undefined) throw error
         // A lost response is ambiguous. Read back before offering to repeat the write.
         const roots = await window.api.localFs.listGrantedRoots().catch(() => {
+          // The write may have committed. Discard earlier reads and let peers check independently.
+          notifyMutation()
           throw new Error(FOLDER_ACCESS_UNKNOWN)
         })
         const current = roots.find((root) =>

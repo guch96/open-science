@@ -40,6 +40,9 @@ it('requires confirmation for the selected epoch and removes restart while runni
   const view = render(<NotebookFolderDifferences {...props} />)
   fireEvent.click(screen.getByText('View differences'))
   fireEvent.click(screen.getByText('Restart this Notebook…'))
+  expect(screen.getByRole('alertdialog').textContent).toContain(
+    'Restarting test clears its live variables and loaded packages after current execution finishes. Saved files and Notebook history are kept.'
+  )
   fireEvent.click(screen.getByText('Cancel'))
   expect(props.onRestart).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText('Restart this Notebook…'))
