@@ -1,3 +1,4 @@
+import { processBirthIdentity } from '../../src/main/process-birth-identity'
 import { expect, type Page } from '@playwright/test'
 import { mkdir, readdir, realpath, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -436,5 +437,115 @@ test('keeps a replacement grant after a delayed downgrade reply and a crash', as
   expect(await readFile(csv, 'utf8')).toBe('seed-live')
   expect(await roots(await app.restartAfterCrash({ force: true }))).toMatchObject([
     { id: replacement.id, access: 'rw' }
+  ])
+})
+
+test('recovers read-only access after a backend-only crash before acknowledgement', async ({
+  app
+}, info) => {
+  const { page, folder, csv, id, bind, cell } = await prepare(app)
+  await bind()
+  await cell(
+    'writer',
+    `from pathlib import Path\np=Path(${JSON.stringify(csv)})\np.write_text('before')\nhandle=p.open('a')`
+  )
+  expect(await readFile(csv, 'utf8')).toBe('before')
+  const receipts = join(await app.isolatedDataRoot(), 'runtime', 'kernel-processes')
+  const active = async (): Promise<string[]> =>
+    (await readdir(receipts)).filter((name) => name.includes('.active.'))
+  const records = await active()
+  expect(records).toHaveLength(1)
+  const { pid } = JSON.parse(await readFile(join(receipts, records[0]), 'utf8'))
+  const birth = processBirthIdentity(pid)
+  expect(birth).toBeTruthy()
+  const backend = await app.captureBackend()
+  if (!backend) throw new Error('Missing fixture backend')
+  const other = await app.openAdditionalRenderer()
+  await createProject(other, 'New grant')
+  const backendBirth = processBirthIdentity(backend.pid)
+  if (!backendBirth) throw new Error('Missing backend process identity')
+  if (!backend.verified && process.platform === 'darwin') {
+    const desktop = await app.captureProcessState()
+    const { getDarwinProcess } = await import('@aipoch/process-tree-native')
+    const child = getDarwinProcess(backend.pid)
+    expect(child?.ppid).toBe(desktop.pid)
+    expect(child?.parentUniqueId).toBe(getDarwinProcess(desktop.pid)?.uniqueId)
+  } else expect(backend.verified?.birthToken).toBe(backendBirth)
+  let replacementId: string | undefined
+  await openFiles(page)
+  await manageFiles(page, id, folder)
+  const gate = await app.interceptNextFolderRequest('delay-downgrade-reply')
+  try {
+    await page.getByTestId(`granted-root-make-read-only-${id}`).click()
+    await expect.poll(() => gate.evaluate((s) => s.reached)).toBe(true)
+    expect(await roots(page)).toMatchObject([{ id, access: 'ro' }])
+    expect(processBirthIdentity(pid)).toBe(birth)
+    expect(processBirthIdentity(backend.pid)).toBe(backendBirth)
+    process.kill(backend.pid, 'SIGKILL')
+    await expect.poll(() => processBirthIdentity(backend.pid)).not.toBe(backendBirth)
+    const aliveAtExit = processBirthIdentity(pid) === birth
+    await expect
+      .poll(
+        async () => {
+          const next = await app.captureBackend()
+          return (
+            next &&
+            next.generation !== backend.generation &&
+            (await page.evaluate(() => window.api.desktopRuntime!.getState())).phase === 'connected'
+          )
+        },
+        { timeout: 60000 }
+      )
+      .toBe(true)
+    const aliveAtReconnect = processBirthIdentity(pid) === birth
+    await writeFile(
+      info.outputPath('recovery.json'),
+      JSON.stringify({
+        pid,
+        aliveAtExit,
+        aliveAtReconnect,
+        backend: backend.pid,
+        next: (await app.captureBackend())?.pid
+      })
+    )
+    expect(await roots(page)).toMatchObject([{ id, access: 'ro' }])
+    await expect.poll(active, { timeout: 30000 }).toEqual([])
+    expect(processBirthIdentity(pid)).not.toBe(birth)
+    await dismissMenus(page)
+    await page.getByRole('button', { name: 'New', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+    await bind()
+    await cell(
+      'reader',
+      `from pathlib import Path
+p=Path(${JSON.stringify(csv)})
+assert p.read_text()=='before'
+try: p.open('a').close()
+except OSError as e: assert e.errno in (1,13,30),e
+else: raise AssertionError('Unexpected write access')`
+    )
+    await openFiles(other)
+    await manageFiles(other, id, folder)
+    await other.getByTestId(`granted-root-remove-${id}`).click()
+    await expect(other.getByTestId(`granted-root-${id}`)).toHaveCount(0)
+    await dismissMenus(other)
+    await choose(other, folder, 'files')
+    await other.getByRole('radio', { name: 'Read & write' }).click()
+    await submit(other)
+    replacementId = (await roots(other))[0].id
+    expect(replacementId).not.toBe(id)
+  } finally {
+    await gate.evaluate((s) => s.release())
+  }
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  await bind()
+  await cell(
+    'replacement',
+    `from pathlib import Path\np=Path(${JSON.stringify(csv)})\np.write_text(p.read_text()+'-after')`
+  )
+  expect(await readFile(csv, 'utf8')).toBe('before-after')
+  expect(await roots(await app.restart())).toMatchObject([
+    { id: replacementId, access: 'rw', path: folder }
   ])
 })

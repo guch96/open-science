@@ -472,6 +472,7 @@ type NativeMenuProbe = {
 type ElectronApp = {
   addCleanupAudit: (audit: () => Promise<void>) => void
   isolatedDataRoot: () => Promise<string>
+  captureBackend: () => ReturnType<typeof observeFixtureService>
   captureBrandState: () => Promise<BrandState>
   captureProcessState: () => Promise<{ pid: number; executable: string; home: string }>
   waitForProcessExit: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
@@ -2136,6 +2137,10 @@ class ElectronAppHarness implements ElectronApp {
     if (!target) throw new Error(`No sabotaged delegated handoff exists for ${childName}.`)
     await rm(target, { force: true, recursive: true })
     this.sabotagedDelegatedHandoffs.delete(childName)
+  }
+
+  captureBackend(): ReturnType<typeof observeFixtureService> {
+    return observeFixtureService(this.roots.storageRoot)
   }
 
   async isolatedDataRoot(): Promise<string> {
