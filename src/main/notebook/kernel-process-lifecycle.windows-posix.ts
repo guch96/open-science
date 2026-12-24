@@ -400,7 +400,14 @@ type WindowsRecovery = {
 
 const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
   return {
-    windowsHostExited: (pid) => windowsProcessStartTicks(pid) === undefined,
+    windowsHostExited: (pid) => {
+      try {
+        return windowsProcessStartTicks(pid) === undefined
+      } catch {
+        // An inaccessible PID must not authorize cleanup or prevent recording the first GUID.
+        return false
+      }
+    },
     probe: async (record) => {
       if (record.platform !== 'win32') return 'dead'
       if (record.windowsJobName) {
@@ -1142,8 +1149,14 @@ class KernelProcessLifecycleOwner {
       this.controller.windowsHostExited?.(record.pid)
     )
       return settle()
+    // Capture both observations before the user can restart after a single startup scan.
+    const firstBoot =
+      legacy && !record.windowsBootObservation && (await legacy.currentWindowsBoot())
+    let update: KernelProcessRecord | undefined =
+      firstBoot && legacy ? { ...legacy.original, windowsBootObservation: firstBoot } : undefined
     if (
-      legacy?.boot === 'same' &&
+      legacy &&
+      (legacy.boot === 'same' || firstBoot) &&
       !record.windowsJobName &&
       probe === 'unknown' &&
       record.pid &&
@@ -1164,18 +1177,12 @@ class KernelProcessLifecycleOwner {
         return settle()
       }
       if (next && next !== 'restarted') {
-        const updated = { ...legacy.original, windowsBootCheckpoint: next }
-        updated.windowsBootCheckpointBinding = checkpointBinding(updated)
-        if (!writeRecordSync(path, updated, legacy.original)) return { reason: 'receipt-changed' }
+        update = { ...(update ?? legacy.original), windowsBootCheckpoint: next }
+        update.windowsBootCheckpointBinding = checkpointBinding(update)
       }
     }
-    if (legacy && !record.windowsBootObservation) {
-      const current = await legacy.currentWindowsBoot()
-      if (current) {
-        const updated = { ...legacy.original, windowsBootObservation: current }
-        if (!writeRecordSync(path, updated, legacy.original)) return { reason: 'receipt-changed' }
-      }
-    }
+    if (legacy && update && !writeRecordSync(path, update, legacy.original))
+      return { reason: 'receipt-changed' }
     if (probe !== 'owned' && probe !== 'unknown') return { reason: probe }
     return probe === 'owned'
       ? { reason: 'termination-unconfirmed', probe, reaped: false }

@@ -27,7 +27,10 @@ vi.mock('../process-tree-windows', () => ({ reapWindowsOwnedJob }))
 const inspectWindowsJob = vi.hoisted(() =>
   vi.fn<typeof import('./kernel-process-recovery.windows').inspectWindowsJob>()
 )
-vi.mock('./kernel-process-recovery.windows', () => ({ inspectWindowsJob }))
+vi.mock('./kernel-process-recovery.windows', () => ({
+  inspectWindowsJob,
+  readWindowsBootCheckpoint: async () => undefined
+}))
 
 const processIsAlive = (pid: number): boolean => {
   try {

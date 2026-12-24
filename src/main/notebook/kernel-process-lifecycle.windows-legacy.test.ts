@@ -253,6 +253,40 @@ function reopen(readCheckpoint: typeof readWindowsBootCheckpoint): KernelProcess
   })
 }
 
+it('keeps the first GUID without a checkpoint when the previous PID is inaccessible', async () => {
+  const { receipt, host, record } = legacyReceipt()
+  delete record.windowsBootObservation
+  writeFileSync(receipt.path, JSON.stringify(record))
+  host.mockImplementation(() => {
+    throw new Error('access denied')
+  })
+  const owner = reopen(async () => anchor)
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBe('kernel_cleanup_unverified')
+  expect(JSON.parse(readFileSync(receipt.path, 'utf8'))).toEqual({
+    ...record,
+    windowsBootObservation: boot
+  })
+})
+
+it('binds the first boot observation and checkpoint in one scan before a same-GUID restart', async () => {
+  const { receipt, record } = legacyReceipt()
+  delete record.windowsBootObservation
+  writeFileSync(receipt.path, JSON.stringify(record))
+  const owner = reopen(async () => anchor)
+  await owner.recover({ allowUnverifiedReceipts: true })
+  expect(owner.environmentBlocker('default-python')).toBe('kernel_cleanup_unverified')
+  expect(JSON.parse(readFileSync(receipt.path, 'utf8'))).toMatchObject({
+    windowsBootObservation: boot,
+    windowsBootCheckpoint: anchor
+  })
+  const restarted = reopen(async (previous) =>
+    previous?.digest === anchor.digest ? 'restarted' : undefined
+  )
+  await restarted.recover(target)
+  expect(restarted.hasReceipts()).toBe(false)
+})
+
 it('keeps the first checkpoint across concurrent scans and same-boot reopen', async () => {
   const { receipt } = legacyReceipt()
   const read = vi.fn(async () => anchor)

@@ -47,7 +47,7 @@ public static class NotebookJob {
 '@
 [NotebookJob]::Inspect($env:OPEN_SCIENCE_NOTEBOOK_JOB)`
 
-async function query(script: string, name?: string): Promise<string | undefined> {
+async function query(script: string, name?: string, timeout = 2_000): Promise<string | undefined> {
   const executable = resolveWindowsPowerShellExecutable()
   if (process.platform !== 'win32' || !win32.isAbsolute(executable)) return
   try {
@@ -58,7 +58,7 @@ async function query(script: string, name?: string): Promise<string | undefined>
         env: { ...process.env, OPEN_SCIENCE_NOTEBOOK_JOB: name },
         encoding: 'utf8',
         windowsHide: true,
-        timeout: name ? 12_000 : 2_000,
+        timeout: name ? 12_000 : timeout,
         maxBuffer: 4096
       }
     )
@@ -75,8 +75,33 @@ export type WindowsBootCheckpoint = Readonly<{ bootId: number; recordId: number;
 const bootScript = `$ErrorActionPreference = 'Stop'
 $key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters'
 $live = (Get-ItemProperty -LiteralPath $key -Name BootId).BootId
-$events = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Boot'; Id=20,27} -MaxEvents 32)
+$filter = "*[System[(Provider[@Name='Microsoft-Windows-Kernel-Boot'] and (EventID=20 or EventID=27)) or (Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12 or EventID=13 or EventID=25))]]"
+$all = @(Get-WinEvent -LogName System -FilterXPath $filter -MaxEvents 80)
+$events = @($all | Where-Object { $_.Id -eq 20 -or $_.Id -eq 27 } | Select-Object -First 32)
 $hash = [Security.Cryptography.SHA256]::Create()
+# Some systems omit Kernel-Boot 20 entirely. Require two complete startup
+# sequences separated by a clean shutdown, plus an independently observed
+# BootId increment. Never mix this evidence with partial 20/27 history.
+if ($events.Count -gt 0 -and -not ($events | Where-Object Id -eq 20)) {
+  for ($i=0; $i+2 -lt $all.Count -and $i/4 -lt $live; $i+=4) {
+    $boot,$flags,$start = $all[$i..($i+2)]
+    if ($boot.Id -ne 27 -or $flags.Id -ne 25 -or $start.Id -ne 12) { break }
+    if ($boot.RecordId -le $flags.RecordId -or $flags.RecordId -le $start.RecordId) { break }
+    if ($i -gt 0) {
+      $stop = $all[$i-1]
+      if ($stop.Id -ne 13 -or $stop.RecordId -le $boot.RecordId -or $stop.RecordId -ge $all[$i-2].RecordId) { break }
+    }
+    $kind = ([xml]$boot.ToXml()).Event.EventData.Data | Where-Object Name -eq 'BootType'
+    $data = ([xml]$flags.ToXml()).Event.EventData.Data
+    $soft = $data | Where-Object Name -eq 'IsSoftBoot'
+    $success = $data | Where-Object Name -eq 'Success'
+    if ($kind.InnerText -ne '0' -or $soft.InnerText -ne 'false' -or $success.InnerText -ne 'true') { break }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($start.ToXml() + $flags.ToXml() + $boot.ToXml())
+    $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    "$($live - $i/4)|$($boot.RecordId)|$digest"
+  }
+  return
+}
 for ($i=0; $i+1 -lt $events.Count; $i+=2) {
   $boot = $events[$i]
   $status = $events[$i+1]
@@ -99,7 +124,7 @@ export const hasValidWindowsBootIds = (bootId: number, recordId: number): boolea
 let bootHistory: Promise<WindowsBootCheckpoint[]> | undefined
 
 async function readBootHistory(): Promise<WindowsBootCheckpoint[]> {
-  const result = await query(bootScript)
+  const result = await query(bootScript, undefined, 5_000)
   if (!result) return []
   const history: WindowsBootCheckpoint[] = []
   for (const line of result.split(/\r?\n/)) {
