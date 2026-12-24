@@ -1,0 +1,238 @@
+import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
+import { isEnvEnabled } from '../../../../shared/notebook-runtime'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useSettingsStore } from '@/stores/settings-store'
+import { Button } from '@/components/ui/button'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { useNotebookMemoryNoticeStore } from '@/stores/notebook-memory-notice-store'
+import type { NotebookSessionRequest } from '../../../../shared/notebook'
+
+const PackageRecoveryContext = createContext<
+  | {
+      session: NotebookSessionRequest
+      prepare?: (prompt: string) => void
+      exportDiagnostics?: () => void
+    }
+  | undefined
+>(undefined)
+
+export const PackageRecoveryProvider = PackageRecoveryContext.Provider
+
+type PackageRecoveryProps = {
+  reason: 'kernel_in_use' | 'kernel_record_unreadable' | 'kernel_cleanup_unverified'
+  input?: Record<string, unknown>
+  target?: Record<string, unknown>
+}
+
+export function PackageRecovery(props: PackageRecoveryProps): React.JSX.Element | null {
+  const controls = useContext(PackageRecoveryContext)
+  if (!controls || isRemoteWebSurface()) return null
+  return (
+    <RecoveryActions
+      key={JSON.stringify([controls.session, !!controls.prepare])}
+      {...props}
+      controls={controls}
+    />
+  )
+}
+
+function RecoveryActions({
+  controls,
+  reason,
+  input,
+  target
+}: PackageRecoveryProps & {
+  controls: NonNullable<React.ContextType<typeof PackageRecoveryContext>>
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const openCompute = useNotebookMemoryNoticeStore((state) => state.openCompute)
+  const [choices, setChoices] = useState<DiscoveredInterpreter[]>()
+  const [busy, setBusy] = useState(false)
+  const pending = useRef<symbol | null>(null)
+  const {
+    session: { sessionId },
+    prepare
+  } = controls
+  useLayoutEffect(
+    () => () => {
+      pending.current = null
+    },
+    []
+  )
+  const language = input?.language
+  const canCheck =
+    prepare &&
+    input &&
+    (language === 'python' || language === 'r') &&
+    target?.language === language &&
+    typeof target.runtimeId === 'string' &&
+    target.runtimeId.length > 0 &&
+    (target.selection === 'implicit-default' || target.selection === 'explicit-binding') &&
+    (input.operation === undefined ||
+      input.operation === 'install' ||
+      input.operation === 'uninstall') &&
+    Array.isArray(input.packages) &&
+    input.packages.length > 0 &&
+    input.packages.every((pkg) => typeof pkg === 'string') &&
+    typeof window.api?.notebook?.state === 'function' &&
+    typeof window.api?.runtime?.listEnvironments === 'function' &&
+    typeof window.api.runtime.getEnablement === 'function'
+
+  const check = async (selected?: string): Promise<void> => {
+    if (!canCheck || pending.current) return
+    const attempt = Symbol()
+    pending.current = attempt
+    setBusy(true)
+    try {
+      const [state, registry, enablement] = await Promise.all([
+        window.api.notebook.state({ ...controls.session, deferImages: true, historyLimit: 1 }),
+        window.api.runtime.listEnvironments(),
+        window.api.runtime.getEnablement(language)
+      ])
+      if (pending.current !== attempt) return
+      const binding = state.runtimeBindings?.[language]
+      const matches = binding
+        ? target.selection === 'explicit-binding' &&
+          binding.runtimeId === target.runtimeId &&
+          (binding.status ?? 'active') === 'active'
+        : target.selection === 'implicit-default' &&
+          target.environmentName === `default-${language}`
+      const available = registry[language].filter(
+        (env) =>
+          env.language === language &&
+          env.runnable &&
+          isEnvEnabled(env, enablement) &&
+          (env.provenance !== 'user-own' ||
+            (enablement.installAuthorized[env.envId] &&
+              (language !== 'r' || enablement.installLibraries?.[env.envId])))
+      )
+      const current = available.find(
+        (env) => env.envId === target.runtimeId && (binding || env.provenance === 'app-managed')
+      )
+      if (
+        !matches ||
+        state.sessionId !== sessionId ||
+        state.activeWrite ||
+        state.activeRunId ||
+        !current
+      ) {
+        setChoices([])
+        return
+      }
+      const options =
+        reason === 'kernel_record_unreadable' || input.operation === 'uninstall'
+          ? [current]
+          : available
+      setChoices(options)
+      if (selected && options.some((env) => env.envId === selected)) {
+        const { packages, operation = 'install', usePip, installer, channels } = input
+        const request = JSON.stringify({
+          language,
+          packages,
+          operation,
+          usePip,
+          installer,
+          channels
+        })
+        if (selected !== current.envId) {
+          prepare(
+            t('Switching may restart the kernel and clear in-memory variables.') +
+              ' ' +
+              t(
+                'Only if this session still uses {{current}}, use {{tool}} for {{language}} with runtimeId {{runtime}}. After confirming the new binding, run {{manager}} once and verify the result. Request: {{request}}',
+                {
+                  current: current.envId,
+                  manager: 'manage_packages',
+                  tool: binding ? 'notebook_switch_runtime' : 'notebook_bind_runtime',
+                  language,
+                  runtime: selected,
+                  request
+                }
+              )
+          )
+          return
+        }
+        prepare(
+          t(
+            'Only if this session still uses {{runtime}}, recheck with {{manager}} once and verify the result. Request: {{request}}',
+            { runtime: selected, manager: 'manage_packages', request }
+          )
+        )
+      }
+    } catch {
+      if (pending.current === attempt) setChoices([])
+    } finally {
+      if (pending.current === attempt) {
+        pending.current = null
+        setBusy(false)
+      }
+    }
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {canCheck && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => void check()}
+        >
+          <span className="button-feedback" key={String(busy)}>
+            {busy ? t('Checking…') : t('Recheck')}
+          </span>
+        </Button>
+      )}
+      {choices &&
+        (choices.length ? (
+          <>
+            <span className="w-full text-xs">
+              {t('Choose a runtime to draft a request for review.')}
+            </span>
+            {choices.length > 1 && (
+              <>
+                <span className="w-full text-xs">
+                  {t('Switching may restart the kernel and clear in-memory variables.')}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => useSettingsStore.getState().openSettingsToPanel('runtimes')}
+                >
+                  {t('Runtimes')}
+                </Button>
+              </>
+            )}
+            {choices.map((env) => (
+              <Button
+                key={env.envId}
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void check(env.envId)}
+              >
+                {env.label}
+              </Button>
+            ))}
+          </>
+        ) : (
+          <span>
+            {t('This environment is unavailable. Check Runtimes or choose another environment.')}
+          </span>
+        ))}
+      {reason === 'kernel_in_use' &&
+        openCompute &&
+        typeof window.api?.notebook?.getProcessMonitor === 'function' && (
+          <Button variant="outline" size="sm" onClick={() => openCompute(() => undefined)}>
+            {t('Open Compute')}
+          </Button>
+        )}
+      {controls.exportDiagnostics && (
+        <Button variant="outline" size="sm" onClick={() => controls.exportDiagnostics?.()}>
+          {t('Export diagnostics')}
+        </Button>
+      )}
+    </div>
+  )
+}

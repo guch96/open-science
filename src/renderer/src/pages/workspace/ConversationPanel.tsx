@@ -13,6 +13,7 @@ import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
 
+import { PackageRecoveryProvider } from './PackageRecovery'
 import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
@@ -2089,7 +2090,7 @@ const ConversationPanel = ({
     )
   }
 
-  const renderTranscript = (): React.JSX.Element => (
+  const renderMessages = (): React.JSX.Element => (
     <ScheduleCardsProvider
       projectId={activeSession?.projectId}
       sessionId={activeSession?.id}
@@ -2147,6 +2148,42 @@ const ConversationPanel = ({
       </WorkspaceMessageEditStateProvider>
     </ScheduleCardsProvider>
   )
+
+  const renderTranscript = (): React.JSX.Element => {
+    const canPrepare =
+      canEditDraft &&
+      actionability?.actions.startTurn.allowed &&
+      !persistenceBlocked &&
+      !specialistSwitchInFlight &&
+      !notebookStopBlocked &&
+      !dictating &&
+      !ordinaryComposerBlocked &&
+      !rootTurnBusy &&
+      !authenticationRequired &&
+      !isStopping &&
+      !isResuming &&
+      !historyLoading &&
+      runtimePhase === 'connected' &&
+      !attachments.length &&
+      !attachmentTransfers.length &&
+      !annotations.length &&
+      !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+    const recovery =
+      activeSession && !isImported && !isRemoteWebSurface()
+        ? {
+            session: {
+              projectId: activeSession.projectId,
+              sessionId: activeSession.id,
+              workspaceCwd: notebookReference?.workspaceCwd ?? activeSession.cwd ?? ''
+            },
+            prepare: canPrepare ? startResearchFromTranscript : undefined,
+            exportDiagnostics: sessionTools.exportDiagnostics
+              ? () => sessionTools.exportDiagnostics?.(activeSession)
+              : undefined
+          }
+        : undefined
+    return <PackageRecoveryProvider value={recovery}>{renderMessages()}</PackageRecoveryProvider>
+  }
 
   return (
     <>
