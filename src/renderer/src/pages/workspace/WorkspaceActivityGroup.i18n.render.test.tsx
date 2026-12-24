@@ -693,6 +693,49 @@ describe('WorkspaceActivityGroup i18n', () => {
     return { state, listEnvironments }
   }
 
+  it.each([false, true])('renders CodeBuddy text blocks (encoded: %s)', (encoded) => {
+    stubRuntime()
+    const wrap = (result: unknown): unknown => {
+      const blocks = [{ type: 'text', text: JSON.stringify(result) }]
+      return encoded ? JSON.stringify(blocks) : blocks
+    }
+    try {
+      renderInstall(wrap(refusal), 'completed', false, 'install', controls)
+      expect(container.textContent).toContain('Installation has not started')
+      expect(button('Recheck')).toBeTruthy()
+      expect(button('Export diagnostics')).toBeTruthy()
+      expect(container.textContent).not.toMatch(/secret|private|installerStarted/)
+      renderInstall(
+        wrap({ ok: true, needsRestart: false, method: 'pip', environmentName: 'default-python' })
+      )
+      expect(container.textContent).toContain('Installed')
+      expect(container.textContent).not.toContain('needsRestart')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('accepts the same managed default bound by the first Notebook execution', async () => {
+    const { state } = stubRuntime()
+    prepare.mockClear()
+    try {
+      const binding = { ...runtime, runtimeId: runtime.envId, source: 'managed' }
+      state.mockResolvedValue({ sessionId: '405', runtimeBindings: { python: binding } })
+      renderInstall(refusal, 'completed', false, 'install', controls)
+      await act(async () => button('Recheck')?.click())
+      expect(button('default-python')).toBeTruthy()
+      state.mockResolvedValue({
+        sessionId: '405',
+        runtimeBindings: { python: { ...binding, status: 'revoking' } }
+      })
+      await act(async () => button('default-python')?.click())
+      expect(prepare).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('This environment is unavailable.')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('checks the binding and prepares one exact request for review despite double clicks', async () => {
     const { state } = stubRuntime()
     prepare.mockClear()
@@ -716,7 +759,8 @@ describe('WorkspaceActivityGroup i18n', () => {
       })
       expect(prepare).toHaveBeenCalledOnce()
       expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
-      expect(prepare.mock.calls[0][0]).toContain('C:/python.exe')
+      expect(prepare.mock.calls[0][0]).not.toMatch(/python.exe|manage_packages|[{}]/)
+      expect(prepare.mock.calls[0][1]).toContain('C:/python.exe')
       expect(prepare.mock.calls[0][0]).not.toMatch(/secret|private|64d14ddb/)
       state.mockResolvedValue({
         sessionId: '405',
@@ -758,8 +802,8 @@ describe('WorkspaceActivityGroup i18n', () => {
       )
       expect(prepare).not.toHaveBeenCalled()
       await act(async () => button('analysis')?.click())
-      expect(prepare.mock.calls[0][0]).toContain('D:/analysis/python.exe')
-      expect(prepare.mock.calls[0][0]).toContain('notebook_bind_runtime')
+      expect(prepare.mock.calls[0][1]).toContain('D:/analysis/python.exe')
+      expect(prepare.mock.calls[0][1]).toContain('notebook_bind_runtime')
       expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
       let finish!: () => void
       state.mockReturnValueOnce(

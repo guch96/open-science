@@ -57,7 +57,7 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
   'Edit drafts via `notebook_execute`. `notebookPath` is Notebook-relative. Keep saved paths and originals. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`.',
   'Versions: `inspect_packages`. Installs: `manage_packages`. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
-  'Pre-install kernel refusal: no restart/shutdown, package/runtime/channel switch or replay. Recheck only on new user request or verified change.',
+  'Pre-install kernel refusal: no restart/shutdown, package/runtime/channel switch or replay. Wait for a new user request even after a verified change. Explain briefly without codes, paths or tool output.',
   'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
   'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
   NOTEBOOK_REJECTION_GUIDANCE,
@@ -117,7 +117,7 @@ const MANAGE_PACKAGES_DOC = [
   'Managed R: installer="biocmanager" takes Bioconductor names; installer="github" takes owner/repository[@ref]. Both verify target R library inventory after installation.',
   'conda: conda-forge + bioconda; CRAN names → r-*. Bioconda does not support Windows. On Windows, use installer="biocmanager" separately with case-sensitive R package names. Linux/macOS: lowercase bioconductor-* without r-.',
   'No per-call environment: bind/switch first. Defaults additive-only (name or name==version). Named only: operation:"uninstall", ranges, URLs, extras, downgrades. Report external runtime write refusals.',
-  'Check target receipt. unchanged covers only distribution metadata; verify imports with notebook_execute. Use notebook_restart when needsRestart.',
+  'Check target receipt. After success do not repeat the install. unchanged covers only distribution metadata; verify imports with notebook_execute. Use notebook_restart when needsRestart.',
   'installerStarted:false + kernel_cleanup_unverified/kernel_record_unreadable/kernel_in_use or legacy "Notebook processes using this environment could not be stopped.": report installation not started. Only kernel_in_use confirms conflict; require permission for task details.',
   'Never substitute libraries or install via apt, brew, sudo, curl | bash, subprocess, %pip, !pip or install.packages(). Report required OS dependencies to user.'
 ].join('\n')

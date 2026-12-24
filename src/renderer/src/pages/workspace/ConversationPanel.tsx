@@ -690,6 +690,13 @@ const ConversationPanel = ({
     },
     [onSetComposerError, onUpdateAnnotationNote]
   )
+  const [packageDraft, setPackageDraft] =
+    useState<Parameters<typeof submitDraft>[0]['packageDraft']>()
+  if (
+    packageDraft &&
+    (packageDraft.sessionId !== activeSession?.id || packageDraft.text !== docToText(draftDoc))
+  )
+    setPackageDraft(undefined)
   const onValidatedDraftDocChange = (
     nextDoc: Parameters<typeof onDraftDocChange>[0],
     caret?: Parameters<typeof onDraftDocChange>[1],
@@ -806,7 +813,11 @@ const ConversationPanel = ({
   const onReconfigureChooseOther = specialist.actions.chooseOtherSpecialist
   const onReconfigureUseNone = specialist.actions.useMainAgent
   const submitOptimizedDraft: typeof submitDraft = (options) => {
-    submitDraft({ ...options, onAccepted: promptOptimization.sent })
+    submitDraft({
+      ...options,
+      packageDraft,
+      onAccepted: promptOptimization.sent
+    })
   }
   const onSendMessage = (forcedSkillIds: string[]): void => submitOptimizedDraft({ forcedSkillIds })
   const onPlanFirst = (forcedSkillIds: string[]): void =>
@@ -2176,7 +2187,12 @@ const ConversationPanel = ({
               sessionId: activeSession.id,
               workspaceCwd: notebookReference?.workspaceCwd ?? activeSession.cwd ?? ''
             },
-            prepare: canPrepare ? startResearchFromTranscript : undefined,
+            prepare: canPrepare
+              ? (text: string, instructions: string) => {
+                  setPackageDraft({ sessionId: activeSession.id, text, instructions })
+                  startResearchFromTranscript(text)
+                }
+              : undefined,
             exportDiagnostics: sessionTools.exportDiagnostics
               ? () => sessionTools.exportDiagnostics?.(activeSession)
               : undefined

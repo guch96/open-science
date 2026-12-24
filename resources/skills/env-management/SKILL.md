@@ -37,12 +37,12 @@ Do not use inspection as a mandatory preflight for every install. For a clear mi
 
 ## If the kernel check blocks installation
 
-For `ok:false`, `installerStarted:false`, `needsRestart:false` and one of the reasons below, stop. Report the inspected packages, requested version, target and why **installation has not started**.
+For `ok:false`, `installerStarted:false`, `needsRestart:false` and one of the reasons below, stop. Explain in the user's language why **installation has not started**. Use the package name, requested version and environment label. Keep the reply short. Omit internal reason codes, tool names, raw results, runtime IDs and paths unless the user asks for diagnostics. Suggest Recheck in the package card or a new request.
 
 - `kernel_cleanup_unverified` or `kernel_record_unreadable` means the runtime cannot confirm release or read the process record. Avoid claiming another session is active. Treat the legacy error alone, “Notebook processes using this environment could not be stopped.”, as unverified.
 - `kernel_in_use` confirms a conflict. Share task details only with verified ownership and permission to view them.
 
-Do not call `notebook_restart` or `notebook_shutdown` to clear this refusal. Preserve the kernel and variables. Keep the requested package, version, runtime and channel. Never try the fallback package or bypass the check through Shell. Recheck only on a new user request or a verified change such as task completion. Never replay a refused or cancelled install in the background.
+Do not call `notebook_restart` or `notebook_shutdown` to clear this refusal. Preserve the kernel and variables. Keep the requested package, version, runtime and channel. Never try the fallback package or bypass the check through Shell. Wait for a new user request to recheck, even after a verified change such as task completion. Never replay a refused or cancelled install in the background.
 
 For example, if the user asks to check two packages and prioritize the first missing one, request only that install. On unverified cleanup, reply along these lines using the actual inspection and target receipt.
 

@@ -11,7 +11,7 @@ import type { NotebookSessionRequest } from '../../../../shared/notebook'
 const PackageRecoveryContext = createContext<
   | {
       session: NotebookSessionRequest
-      prepare?: (prompt: string) => void
+      prepare?: (prompt: string, instructions: string) => void
       exportDiagnostics?: () => void
     }
   | undefined
@@ -94,12 +94,15 @@ function RecoveryActions({
       ])
       if (pending.current !== attempt) return
       const binding = state.runtimeBindings?.[language]
+      // First execution may bind the same default between refusal and recheck.
+      const wasDefault =
+        target.selection === 'implicit-default' && target.environmentName === `default-${language}`
       const matches = binding
-        ? target.selection === 'explicit-binding' &&
-          binding.runtimeId === target.runtimeId &&
-          (binding.status ?? 'active') === 'active'
-        : target.selection === 'implicit-default' &&
-          target.environmentName === `default-${language}`
+        ? binding.runtimeId === target.runtimeId &&
+          (binding.status ?? 'active') === 'active' &&
+          (target.selection === 'explicit-binding' ||
+            (wasDefault && binding.source === 'managed' && binding.provenance === 'app-managed'))
+        : wasDefault
       const available = registry[language].filter(
         (env) =>
           env.language === language &&
@@ -127,7 +130,8 @@ function RecoveryActions({
           ? [current]
           : available
       setChoices(options)
-      if (selected && options.some((env) => env.envId === selected)) {
+      const choice = options.find((env) => env.envId === selected)
+      if (choice && selected) {
         const { packages, operation = 'install', usePip, installer, channels } = input
         const request = JSON.stringify({
           language,
@@ -137,25 +141,40 @@ function RecoveryActions({
           installer,
           channels
         })
+        const details = { runtime: choice.label, specs: (packages as string[]).join(', ') }
+        const prompt =
+          operation === 'uninstall'
+            ? t(
+                'Please retry removing {{specs}} from {{runtime}} once and verify the result.',
+                details
+              )
+            : t(
+                'Please retry installing {{specs}} in {{runtime}} once and verify the result.',
+                details
+              )
         if (selected !== current.envId) {
           prepare(
-            t('Switching may restart the kernel and clear in-memory variables.') +
-              ' ' +
-              t(
-                'Only if this session still uses {{current}}, use {{tool}} for {{language}} with runtimeId {{runtime}}. After confirming the new binding, run {{manager}} once and verify the result. Request: {{request}}',
-                {
-                  current: current.envId,
-                  manager: 'manage_packages',
-                  tool: binding ? 'notebook_switch_runtime' : 'notebook_bind_runtime',
-                  language,
-                  runtime: selected,
-                  request
-                }
-              )
+            [
+              t('Switch to {{runtime}}.', details),
+              t('Switching may restart the kernel and clear in-memory variables.'),
+              prompt
+            ].join(' '),
+            t(
+              'Only if this session still uses {{current}}, use {{tool}} for {{language}} with runtimeId {{runtime}}. After confirming the new binding, run {{manager}} once and verify the result. Request: {{request}}',
+              {
+                current: current.envId,
+                manager: 'manage_packages',
+                tool: binding ? 'notebook_switch_runtime' : 'notebook_bind_runtime',
+                language,
+                runtime: selected,
+                request
+              }
+            )
           )
           return
         }
         prepare(
+          prompt,
           t(
             'Only if this session still uses {{runtime}}, recheck with {{manager}} once and verify the result. Request: {{request}}',
             { runtime: selected, manager: 'manage_packages', request }

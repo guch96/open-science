@@ -1043,6 +1043,8 @@ const parseManagePackagesResultValue = (
     }
   }
 
+  // CodeBuddy returns the MCP content array directly, sometimes JSON encoded.
+  if (Array.isArray(value)) value = { content: value }
   if (!isRecord(value)) return undefined
   for (const key of ['structuredContent', 'result'] as const) {
     const nested = parseManagePackagesResultValue(value[key], depth + 1)
