@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi, type Mock, type MockInstance } from 'vitest'
 
+import type { readWindowsBootCheckpoint } from './kernel-process-recovery.windows'
 import * as windows from '../windows-process-query'
 import {
   KernelProcessLifecycleOwner,
@@ -240,3 +241,95 @@ it('checks late proof on each write without polling an absent supervisor', async
   await owner.recover(target)
   expect(owner.hasReceiptsForEnvironment('default-python')).toBe(false)
 })
+
+const anchor = { bootId: 12, recordId: 345, digest: 'b'.repeat(64) }
+
+function reopen(readCheckpoint: typeof readWindowsBootCheckpoint): KernelProcessLifecycleOwner {
+  return new KernelProcessLifecycleOwner({
+    storageRoot: root,
+    platform: 'win32',
+    readWindowsBootObservation: async () => boot,
+    readWindowsBootCheckpoint: readCheckpoint
+  })
+}
+
+it('keeps the first checkpoint across concurrent scans and same-boot reopen', async () => {
+  const { receipt } = legacyReceipt()
+  const read = vi.fn(async () => anchor)
+  const owner = reopen(read)
+  await Promise.all([owner.recover(target), owner.recover({ allowUnverifiedReceipts: true })])
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(readFileSync(receipt.path, 'utf8')).windowsBootCheckpoint).toEqual(anchor)
+  const unchanged = vi.fn(async () => undefined)
+  await reopen(unchanged).recover(target)
+  expect(unchanged).toHaveBeenCalledWith(anchor)
+  expect(JSON.parse(readFileSync(receipt.path, 'utf8')).windowsBootCheckpoint).toEqual(anchor)
+})
+
+it('requires a prior checkpoint and continuous history to settle a same-GUID reboot', async () => {
+  const { receipt, proof } = legacyReceipt()
+  const restarted = vi.fn(async () => 'restarted' as const)
+  await reopen(restarted).recover(target)
+  expect(existsSync(receipt.path)).toBe(true)
+  await reopen(async () => anchor).recover(target)
+  const fresh = { ...anchor, bootId: 27, recordId: 700 }
+  await reopen(async () => fresh).recover(target)
+  expect(JSON.parse(readFileSync(receipt.path, 'utf8')).windowsBootCheckpoint).toEqual(fresh)
+  await reopen(restarted).recover(target)
+  expect(restarted).toHaveBeenLastCalledWith(fresh)
+  expect(info).toHaveBeenLastCalledWith(
+    expect.any(String),
+    expect.objectContaining({ boot: 'checkpoint-restart', outcome: 'reboot' })
+  )
+  expect(existsSync(receipt.path)).toBe(false)
+  expect(existsSync(proof.path)).toBe(false)
+})
+
+it.each([
+  { ownerToken: 'new-owner' },
+  { spawnedAt: 123 },
+  { folderWrites: { sessionId: 'another', paths: [] } },
+  { windowsBootCheckpoint: { ...anchor, bootId: 0 } },
+  { windowsBootCheckpoint: { ...anchor, recordId: 0.5 } },
+  { windowsBootCheckpoint: { ...anchor, digest: 'bad' } },
+  { windowsBootCheckpoint: { ...anchor, digest: 'c'.repeat(64) } },
+  { windowsBootCheckpoint: null }
+])('rejects a copied or malformed checkpoint after %j', async (change) => {
+  const { receipt, proof } = legacyReceipt()
+  await reopen(async () => anchor).recover(target)
+  const saved = JSON.parse(readFileSync(receipt.path, 'utf8'))
+  const replacement = JSON.stringify({ ...saved, ...change })
+  writeFileSync(receipt.path, replacement)
+  const owner = reopen(async () => 'restarted')
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBe('kernel_record_unreadable')
+  expect(readFileSync(receipt.path, 'utf8')).toBe(replacement)
+  expect(existsSync(proof.path)).toBe(true)
+})
+
+it.each(['host', 'proof', 'receipt', 'removed'])(
+  'rechecks %s before publishing a checkpoint or settling a reboot',
+  async (change) => {
+    const { receipt, host, proof, publish } = legacyReceipt()
+    for (const restarted of [false, true]) {
+      if (restarted) await reopen(async () => anchor).recover(target)
+      const saved = readFileSync(receipt.path, 'utf8')
+      const replacement = JSON.stringify({ ...JSON.parse(saved), ownerToken: 'new-owner' })
+      const owner = reopen(async () => {
+        if (change === 'host') host.mockReturnValue('639293606473454458')
+        if (change === 'proof') publish('never-started', 'foreign')
+        if (change === 'receipt') writeFileSync(receipt.path, replacement)
+        if (change === 'removed') rmSync(receipt.path)
+        return restarted ? 'restarted' : anchor
+      })
+      await owner.recover(target)
+      if (change === 'removed') expect(existsSync(receipt.path)).toBe(false)
+      else
+        expect(readFileSync(receipt.path, 'utf8')).toBe(change === 'receipt' ? replacement : saved)
+      expect(existsSync(proof.path)).toBe(true)
+      host.mockReturnValue(undefined)
+      publish('termination-unknown')
+      writeFileSync(receipt.path, saved)
+    }
+  }
+)

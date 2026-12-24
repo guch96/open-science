@@ -29,7 +29,12 @@ import {
   readWindowsBootObservation,
   type WindowsBootObservation
 } from '../system-boot-identity'
-import { inspectWindowsJob, type WindowsJobDeferral } from './kernel-process-recovery.windows'
+import {
+  inspectWindowsJob,
+  readWindowsBootCheckpoint,
+  type WindowsBootCheckpoint,
+  type WindowsJobDeferral
+} from './kernel-process-recovery.windows'
 import {
   createDarwinKernelRecovery,
   type DarwinRecoveryIdentity
@@ -75,6 +80,8 @@ type KernelProcessRecord = KernelProcessSpawnScope & {
   windowsJobName?: string
   windowsJobScope?: string
   windowsBootObservation?: WindowsBootObservation
+  windowsBootCheckpoint?: WindowsBootCheckpoint
+  windowsBootCheckpointBinding?: string
   darwinRecoveryProcesses?: DarwinRecoveryIdentity[]
 }
 
@@ -145,6 +152,7 @@ type KernelProcessLifecycleOwnerOptions = Readonly<{
   platform?: NodeJS.Platform
   controller?: KernelProcessRecoveryController
   readBootToken?: () => string | undefined
+  readWindowsBootCheckpoint?: typeof readWindowsBootCheckpoint
   readWindowsBootObservation?: typeof readWindowsBootObservation
   onRecoveryDeferred?: (diagnostic: RecoveryDiagnostic) => void
 }>
@@ -160,6 +168,29 @@ const isWindowsBootObservation = (value: unknown): value is WindowsBootObservati
     /^[0-9a-f]{64}$/.test(observation.hostHash) &&
     isStableBootIdentity(observation.bootIdentity) &&
     observation.bootIdentity.startsWith('windows-boot:')
+  )
+}
+
+const checkpointBinding = (record: Partial<KernelProcessRecord>): string => {
+  const identity = { ...record }
+  delete identity.windowsBootCheckpointBinding
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+}
+
+const hasValidCheckpoint = (record: Partial<KernelProcessRecord>): boolean => {
+  const checkpoint = record.windowsBootCheckpoint
+  if (checkpoint === undefined) return record.windowsBootCheckpointBinding === undefined
+  return (
+    record.platform === 'win32' &&
+    !record.windowsJobName &&
+    !!record.windowsBootObservation &&
+    Number.isSafeInteger(checkpoint?.bootId) &&
+    checkpoint.bootId > 0 &&
+    Number.isSafeInteger(checkpoint.recordId) &&
+    checkpoint.recordId > 0 &&
+    typeof checkpoint.digest === 'string' &&
+    /^[0-9a-f]{64}$/.test(checkpoint.digest) &&
+    record.windowsBootCheckpointBinding === checkpointBinding(record)
   )
 }
 
@@ -265,6 +296,7 @@ const decodeRecord = (contents: string): KernelProcessRecord | undefined => {
         (!value.windowsJobName ||
           typeof value.windowsJobScope !== 'string' ||
           !/^[a-f0-9]{64}$/.test(value.windowsJobScope))) ||
+      !hasValidCheckpoint(value) ||
       (value.bootToken !== undefined && !isValidBootToken(value.bootToken)) ||
       (value.windowsBootObservation !== undefined &&
         (value.platform !== 'win32' || !isWindowsBootObservation(value.windowsBootObservation)))
@@ -326,25 +358,26 @@ const matchesProcessEvidence = (
   (evidence.includes(`${OWNER_TOKEN_ENV}=${record.ownerToken}`) ||
     (!!record.commandIdentityMarker && evidence.includes(record.commandIdentityMarker)))
 
-const proofFileConfirmsWindowsProcessTreeReaped = (proof: WindowsProcessTreeProof): boolean => {
+const windowsProofState = (proof?: WindowsProcessTreeProof): 'terminal' | 'unknown' | 'invalid' => {
+  if (!proof) return 'unknown'
   try {
     const value = JSON.parse(readFileSync(proof.path, 'utf8')) as Record<string, unknown>
-    if (
-      value.version !== 1 ||
-      value.token !== proof.token ||
-      (value.processState !== 'never-started' && value.processState !== 'started-and-reaped')
-    )
-      return false
-    return true
-  } catch {
-    return false
+    if (value.version !== 1 || value.token !== proof.token) return 'invalid'
+    if (value.processState === 'never-started' || value.processState === 'started-and-reaped')
+      return 'terminal'
+    return value.processState === 'termination-unknown' ? 'unknown' : 'invalid'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'unknown' : 'invalid'
   }
 }
+
+const proofFileConfirmsWindowsProcessTreeReaped = (proof: WindowsProcessTreeProof): boolean =>
+  windowsProofState(proof) === 'terminal'
 
 type WindowsRecovery = {
   original: KernelProcessRecord
   currentWindowsBoot: typeof readWindowsBootObservation
-  boot: 'unavailable' | 'different-host' | 'same' | 'changed'
+  boot: 'unavailable' | 'different-host' | 'same' | 'changed' | 'checkpoint-restart'
 }
 
 const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
@@ -437,6 +470,7 @@ class KernelProcessLifecycleOwner {
   private readonly platform: NodeJS.Platform
   private readonly controller: KernelProcessRecoveryController
   private readonly readBootToken: () => string | undefined
+  private readonly readCheckpoint?: typeof readWindowsBootCheckpoint
   private readonly readWindowsBootObservation: typeof readWindowsBootObservation
   private readonly onRecoveryDeferred: KernelProcessLifecycleOwnerOptions['onRecoveryDeferred']
   private readonly reportedDeferredRecoveries = new Map<string, DeferredRecovery['reason']>()
@@ -456,6 +490,11 @@ class KernelProcessLifecycleOwner {
     this.readBootToken = options.readBootToken ?? readBootToken
     this.readWindowsBootObservation =
       options.readWindowsBootObservation ?? readWindowsBootObservation
+    this.readCheckpoint =
+      options.readWindowsBootCheckpoint ??
+      (options.readWindowsBootObservation || options.controller
+        ? undefined
+        : (previous) => readWindowsBootCheckpoint(previous))
     this.controller = options.controller ?? defaultController(this.platform, this.readBootToken)
     this.onRecoveryDeferred = options.onRecoveryDeferred
   }
@@ -965,7 +1004,11 @@ class KernelProcessLifecycleOwner {
     let outcome = 'cleanup-failed'
     try {
       const deferred = await recovery
-      outcome = deferred?.reason ?? (windows.boot === 'changed' ? 'reboot' : 'terminal-proof')
+      outcome =
+        deferred?.reason ??
+        (windows.boot === 'changed' || windows.boot === 'checkpoint-restart'
+          ? 'reboot'
+          : 'terminal-proof')
       return deferred
     } finally {
       this.windowsRecoveries.delete(path)
@@ -1011,6 +1054,7 @@ class KernelProcessLifecycleOwner {
       if (
         legacy &&
         legacy.boot !== 'changed' &&
+        legacy.boot !== 'checkpoint-restart' &&
         record.windowsProcessTreeProof &&
         !proofFileConfirmsWindowsProcessTreeReaped(record.windowsProcessTreeProof)
       ) {
@@ -1082,6 +1126,36 @@ class KernelProcessLifecycleOwner {
       this.controller.windowsHostExited?.(record.pid)
     )
       return settle()
+    if (
+      legacy?.boot === 'same' &&
+      !record.windowsJobName &&
+      probe === 'unknown' &&
+      record.pid &&
+      this.readCheckpoint &&
+      this.controller.windowsHostExited?.(record.pid) &&
+      windowsProofState(record.windowsProcessTreeProof) === 'unknown'
+    ) {
+      const previous = record.windowsBootCheckpoint
+      const next = await this.readCheckpoint(previous)
+      if (!this.controller.windowsHostExited(record.pid))
+        return { reason: 'unverified-process', probe: 'unknown' }
+      if (!isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), legacy.original))
+        return { reason: 'receipt-changed' }
+      const proof = windowsProofState(record.windowsProcessTreeProof)
+      if (proof === 'invalid') return { reason: 'unverified-process', probe: 'unknown' }
+      if (proof === 'terminal') return settle()
+      if (next === 'restarted' && previous) {
+        legacy.boot = 'checkpoint-restart'
+        return settle()
+      }
+      if (next && next !== 'restarted') {
+        const updated = { ...legacy.original, windowsBootCheckpoint: next }
+        writeRecordSync(path, {
+          ...updated,
+          windowsBootCheckpointBinding: checkpointBinding(updated)
+        })
+      }
+    }
     if (legacy && !record.windowsBootObservation) {
       const current = await legacy.currentWindowsBoot()
       if (current) this.checkpointWindowsBoot(path, legacy.original, current)
