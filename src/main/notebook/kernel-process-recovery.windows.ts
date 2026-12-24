@@ -91,6 +91,11 @@ for ($i=0; $i+1 -lt $events.Count; $i+=2) {
   "$id|$($boot.RecordId)|$digest"
 }`
 
+const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
+
+export const hasValidWindowsBootIds = (bootId: number, recordId: number): boolean =>
+  isPositiveInteger(bootId) && isPositiveInteger(recordId)
+
 let bootHistory: Promise<WindowsBootCheckpoint[]> | undefined
 
 async function readBootHistory(): Promise<WindowsBootCheckpoint[]> {
@@ -102,13 +107,7 @@ async function readBootHistory(): Promise<WindowsBootCheckpoint[]> {
     if (!match) return []
     const bootId = Number(match[1])
     const recordId = Number(match[2])
-    if (
-      !Number.isSafeInteger(bootId) ||
-      bootId <= 0 ||
-      !Number.isSafeInteger(recordId) ||
-      recordId <= 0
-    )
-      return []
+    if (!hasValidWindowsBootIds(bootId, recordId)) return []
     const newer = history.at(-1)
     if (newer && (newer.bootId !== bootId + 1 || newer.recordId <= recordId)) return []
     history.push({ bootId, recordId, digest: match[3] })
@@ -135,6 +134,7 @@ export async function readWindowsBootCheckpoint(
   if (index > 0) return 'restarted'
   // Lost continuity can only establish a fresh baseline.
   if (index < 0) return history[0]
+  return undefined
 }
 
 let scopeRead: Promise<string | undefined> | undefined

@@ -30,6 +30,7 @@ import {
   type WindowsBootObservation
 } from '../system-boot-identity'
 import {
+  hasValidWindowsBootIds,
   inspectWindowsJob,
   readWindowsBootCheckpoint,
   type WindowsBootCheckpoint,
@@ -184,10 +185,8 @@ const hasValidCheckpoint = (record: Partial<KernelProcessRecord>): boolean => {
     record.platform === 'win32' &&
     !record.windowsJobName &&
     !!record.windowsBootObservation &&
-    Number.isSafeInteger(checkpoint?.bootId) &&
-    checkpoint.bootId > 0 &&
-    Number.isSafeInteger(checkpoint.recordId) &&
-    checkpoint.recordId > 0 &&
+    !!checkpoint &&
+    hasValidWindowsBootIds(checkpoint.bootId, checkpoint.recordId) &&
     typeof checkpoint.digest === 'string' &&
     /^[0-9a-f]{64}$/.test(checkpoint.digest) &&
     record.windowsBootCheckpointBinding === checkpointBinding(record)
@@ -232,7 +231,20 @@ const recordMatchesFileName = (name: string, record: KernelProcessRecord): boole
   )
 }
 
-const writeRecordSync = (path: string, record: KernelProcessRecord): void => {
+const matchesOriginal = (path: string, original: KernelProcessRecord): boolean => {
+  try {
+    return isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+const writeRecordSync = (
+  path: string,
+  record: KernelProcessRecord,
+  original?: KernelProcessRecord
+): boolean => {
   const directory = dirname(path)
   mkdirSync(directory, { recursive: true })
   const temporary = `${path}.${process.pid}-${randomUUID()}.tmp`
@@ -245,7 +257,13 @@ const writeRecordSync = (path: string, record: KernelProcessRecord): void => {
     } finally {
       closeSync(file)
     }
+    // Recheck this receipt after flushing. A new kernel has its own receiptId path.
+    if (original && !matchesOriginal(path, original)) {
+      rmSync(temporary, { force: true })
+      return false
+    }
     renameSync(temporary, path)
+    return true
   } catch (error) {
     try {
       rmSync(temporary, { force: true })
@@ -1067,8 +1085,7 @@ class KernelProcessLifecycleOwner {
     }
     if (legacy && record.windowsBootObservation) {
       const current = await legacy.currentWindowsBoot()
-      if (!isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
-        return { reason: 'receipt-changed' }
+      if (!matchesOriginal(path, legacy.original)) return { reason: 'receipt-changed' }
       if (current && current.hostHash !== record.windowsBootObservation.hostHash) {
         legacy.boot = 'different-host'
         return { reason: 'unverified-process', probe: 'unknown' }
@@ -1109,8 +1126,7 @@ class KernelProcessLifecycleOwner {
     }
     if (probe === 'dead' || probe === 'reused') return settle()
     if (probe === 'active' || probe === 'owned') {
-      if (original && !isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
-        return { reason: 'receipt-changed' }
+      if (original && !matchesOriginal(path, original)) return { reason: 'receipt-changed' }
       if (probe === 'active' || windows) return { reason: 'active-process', probe: 'active' }
       const result = await (this.platform === 'darwin'
         ? this.controller.terminate(record, checkpoint)
@@ -1139,8 +1155,7 @@ class KernelProcessLifecycleOwner {
       const next = await this.readCheckpoint(previous)
       if (!this.controller.windowsHostExited(record.pid))
         return { reason: 'unverified-process', probe: 'unknown' }
-      if (!isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), legacy.original))
-        return { reason: 'receipt-changed' }
+      if (!matchesOriginal(path, legacy.original)) return { reason: 'receipt-changed' }
       const proof = windowsProofState(record.windowsProcessTreeProof)
       if (proof === 'invalid') return { reason: 'unverified-process', probe: 'unknown' }
       if (proof === 'terminal') return settle()
@@ -1150,37 +1165,21 @@ class KernelProcessLifecycleOwner {
       }
       if (next && next !== 'restarted') {
         const updated = { ...legacy.original, windowsBootCheckpoint: next }
-        writeRecordSync(path, {
-          ...updated,
-          windowsBootCheckpointBinding: checkpointBinding(updated)
-        })
+        updated.windowsBootCheckpointBinding = checkpointBinding(updated)
+        if (!writeRecordSync(path, updated, legacy.original)) return { reason: 'receipt-changed' }
       }
     }
     if (legacy && !record.windowsBootObservation) {
       const current = await legacy.currentWindowsBoot()
-      if (current) this.checkpointWindowsBoot(path, legacy.original, current)
+      if (current) {
+        const updated = { ...legacy.original, windowsBootObservation: current }
+        if (!writeRecordSync(path, updated, legacy.original)) return { reason: 'receipt-changed' }
+      }
     }
     if (probe !== 'owned' && probe !== 'unknown') return { reason: probe }
     return probe === 'owned'
       ? { reason: 'termination-unconfirmed', probe, reaped: false }
       : { reason: 'unverified-process', probe }
-  }
-
-  private checkpointWindowsBoot(
-    path: string,
-    record: KernelProcessRecord,
-    observation: WindowsBootObservation
-  ): void {
-    // A concurrent scan can settle or update the receipt while the OS query is in flight.
-    // Preserve the first observation and never recreate a removed record.
-    try {
-      const latest = decodeRecord(readFileSync(path, 'utf8'))
-      if (isDeepStrictEqual(latest, record)) {
-        writeRecordSync(path, { ...record, windowsBootObservation: observation })
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
   }
 
   private removeIfOwned(path: string, receiptId: string, original?: KernelProcessRecord): boolean {
@@ -1206,6 +1205,7 @@ class KernelProcessLifecycleOwner {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }
       }
+      if (original && !matchesOriginal(path, original)) return false
       rmSync(path, { force: true })
       return true
     } catch (error) {
