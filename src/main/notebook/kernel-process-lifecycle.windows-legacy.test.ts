@@ -1,0 +1,154 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import * as windows from '../windows-process-query'
+import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
+
+const info = vi.hoisted(() => vi.fn())
+vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aipoch/diagnostics/node')>()),
+  createLogger: () => ({ info })
+}))
+
+const boot = {
+  hostHash: 'a'.repeat(64),
+  bootIdentity: 'windows-boot:11111111-1111-4111-8111-111111111111'
+}
+const target = { allowUnverifiedReceipts: true, targetEnvironment: 'default-python' }
+let root: string
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  info.mockClear()
+  rmSync(root, { recursive: true, force: true })
+})
+
+function legacyReceipt() {
+  root = mkdtempSync(join(tmpdir(), 'legacy-notebook-'))
+  const options = { storageRoot: root, platform: 'win32' as const }
+  const previous = new KernelProcessLifecycleOwner(options)
+  const path = join(root, '.open-science-process-tree-terminated-fixture.proof')
+  const proof = { path, requestPath: path + '.request', token: 'private-token' }
+  const scope = {
+    laneKey: 'session-230',
+    processKey: 'python:default-python',
+    kernelEpochId: 'old'
+  }
+  const intent = previous.beginSpawn(scope, undefined, proof)
+  const receipt = previous.recordSpawned(intent, { pid: 4242 })
+  const record = { ...JSON.parse(readFileSync(receipt.path, 'utf8')), windowsBootObservation: boot }
+  writeFileSync(receipt.path, JSON.stringify(record))
+  const host = vi.spyOn(windows, 'windowsProcessStartTicks').mockReturnValue(undefined)
+  const observe = vi.fn(async () => boot)
+  const owner = new KernelProcessLifecycleOwner({ ...options, readWindowsBootObservation: observe })
+  function publish(processState: string, token = proof.token) {
+    writeFileSync(path, JSON.stringify({ version: 1, token, processState }))
+  }
+  publish('termination-unknown')
+  return { owner, host, observe, receipt, record, proof, publish }
+}
+
+it('uses an injected exit probe across a reboot without requiring Windows APIs', async () => {
+  const { host } = legacyReceipt()
+  host.mockImplementation(() => {
+    throw new Error('unavailable on this platform')
+  })
+  const owner = new KernelProcessLifecycleOwner({
+    platform: 'win32',
+    storageRoot: root,
+    controller: { probe: async () => 'dead', terminate: vi.fn() },
+    readWindowsBootObservation: async () => laterBoot
+  })
+  await owner.recover(target)
+  expect(owner.hasReceipts()).toBe(false)
+})
+
+it('settles once when startup and a strict scan overlap', async () => {
+  const { owner, observe, proof } = legacyReceipt()
+  observe.mockResolvedValue(laterBoot)
+  await Promise.all([owner.recover(target), owner.recover()])
+  expect(owner.hasReceipts()).toBe(false)
+  expect(existsSync(proof.path)).toBe(false)
+})
+
+it('keeps a mismatched active PID fenced even with terminal proof', async () => {
+  const { owner, record, receipt, publish } = legacyReceipt()
+  writeFileSync(receipt.path, JSON.stringify({ ...record, pid: 5252 }))
+  publish('never-started')
+  await owner.recover(target)
+  expect(owner.hasReceiptsForEnvironment('default-python')).toBe(true)
+})
+
+it.each(['ownerToken', 'ownerInstanceId', 'receiptId', 'commandIdentityMarker'])(
+  'preserves the replacement and proof when %s changes during the boot check',
+  async (field) => {
+    const { owner, observe, receipt, record, proof, publish } = legacyReceipt()
+    publish('never-started')
+    const replacement = JSON.stringify({ ...record, [field]: 'replacement' })
+    observe.mockImplementation(async () => {
+      writeFileSync(receipt.path, replacement)
+      return laterBoot
+    })
+    await owner.recover(target)
+    expect(owner.hasReceiptsForEnvironment('default-python')).toBe(true)
+    expect(readFileSync(receipt.path, 'utf8')).toBe(replacement)
+    expect(existsSync(proof.path)).toBe(true)
+  }
+)
+
+const laterBoot = { ...boot, bootIdentity: 'windows-boot:22222222-2222-4222-8222-222222222222' }
+
+it('reports only sanitized changes in boot evidence and settlement', async () => {
+  const { owner, observe } = legacyReceipt()
+  await owner.recover(target)
+  await owner.recover(target)
+  observe.mockResolvedValue(laterBoot)
+  await owner.recover(target)
+  expect(info.mock.calls.map(([, fields]) => fields)).toEqual([
+    {
+      stage: 'environment',
+      boot: 'same',
+      outcome: 'unverified-process',
+      elapsedMs: expect.any(Number)
+    },
+    { stage: 'environment', boot: 'changed', outcome: 'reboot', elapsedMs: expect.any(Number) }
+  ])
+})
+
+it('requires host exit even across a changed GUID and never signals the recorded PID', async () => {
+  const { owner, host, observe, proof } = legacyReceipt()
+  observe.mockResolvedValue(laterBoot)
+  host.mockReturnValue('639293606473454458')
+  await owner.recover(target)
+  expect(owner.hasReceipts()).toBe(true)
+  expect(existsSync(proof.requestPath)).toBe(false)
+  host.mockImplementation(() => {
+    throw new Error('access denied')
+  })
+  await owner.recover(target)
+  expect(owner.hasReceipts()).toBe(true)
+  host.mockReturnValue(undefined)
+  await owner.recover(target)
+  expect(owner.hasReceipts()).toBe(false)
+})
+
+it('checks late proof on each write without polling an absent supervisor', async () => {
+  const { owner, proof, publish } = legacyReceipt()
+  vi.useFakeTimers()
+  const start = Date.now()
+  for (const options of [{ allowUnverifiedReceipts: true }, target]) {
+    const recovery = owner.recover(options)
+    await vi.runAllTimersAsync()
+    await recovery
+    expect(owner.hasReceiptsForEnvironment('default-python')).toBe(true)
+    expect(Date.now() - start).toBe(0)
+    expect(existsSync(proof.requestPath)).toBe(false)
+    publish('started-and-reaped', 'foreign')
+  }
+  publish('started-and-reaped')
+  await owner.recover(target)
+  expect(owner.hasReceiptsForEnvironment('default-python')).toBe(false)
+})

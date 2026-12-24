@@ -825,6 +825,7 @@ describe('KernelProcessLifecycleOwner', () => {
   )
 
   it('admits the original Windows kernel only after observing a later boot on the same host', async () => {
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
     root = await mkdtemp(join(tmpdir(), 'kernel-windows-reboot-'))
     const options = { storageRoot: root, platform: 'win32' as const }
     const previous = new KernelProcessLifecycleOwner(options)
