@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -7,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { inspectWindowsChildJobProcessIds, spawnWindowsOwnedProcess } from '../process-tree-windows'
 import * as windowsProcessQuery from '../windows-process-query'
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
 import {
   inspectWindowsJob,
@@ -18,8 +20,9 @@ import { NotebookRuntimeService } from './runtime-service'
 
 const scope = { laneKey: 'old-session', processKey: 'python:default-python', kernelEpochId: 'old' }
 
-it.runIf(process.env.RUN_WINDOWS_BOOT_CHECKPOINT === '1')(
-  'keeps an observed Windows boot protected on recheck',
+// Requires two complete boots retained in this machine's System log.
+it.runIf(process.platform === 'win32' && process.env.RUN_WINDOWS_BOOT_CHECKPOINT === '1')(
+  'requires an exact previous boot event pair and protects the current boot',
   async () => {
     const current = await readWindowsBootCheckpoint()
     expect(current).toEqual({
@@ -27,20 +30,27 @@ it.runIf(process.env.RUN_WINDOWS_BOOT_CHECKPOINT === '1')(
       recordId: expect.any(Number),
       digest: expect.stringMatching(/^[a-f0-9]{64}$/)
     })
-    if (current && current !== 'restarted') {
-      expect(await readWindowsBootCheckpoint(current)).toBeUndefined()
-      const previous = process.env.KR_PREVIOUS_BOOT
-      if (previous) {
-        const anchor = JSON.parse(previous)
-        expect(await readWindowsBootCheckpoint(anchor)).toBe('restarted')
-        expect(await readWindowsBootCheckpoint({ ...anchor, digest: '0'.repeat(64) })).toEqual(
-          current
-        )
-        expect(
-          await readWindowsBootCheckpoint({ ...anchor, recordId: anchor.recordId + 1 })
-        ).toEqual(current)
-      }
-    }
+    if (!current || current === 'restarted') throw new Error('Missing initial checkpoint')
+    expect(await readWindowsBootCheckpoint(current)).toBeUndefined()
+    const previous = execFileSync(
+      resolveWindowsPowerShellExecutable(),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference = 'Stop'
+$entries = @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Boot';Id=20,27} -MaxEvents 4)
+$digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($entries[3].ToXml()+$entries[2].ToXml()))).Replace('-','').ToLowerInvariant()
+@{bootId=($entries[3].Properties[2].Value+1);recordId=$entries[2].RecordId;digest=$digest} | ConvertTo-Json -Compress`
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }
+    )
+    const anchor = JSON.parse(previous)
+    expect(await readWindowsBootCheckpoint(anchor)).toBe('restarted')
+    expect(await readWindowsBootCheckpoint({ ...anchor, digest: '0'.repeat(64) })).toEqual(current)
+    expect(await readWindowsBootCheckpoint({ ...anchor, recordId: anchor.recordId + 1 })).toEqual(
+      current
+    )
   },
   15000
 )

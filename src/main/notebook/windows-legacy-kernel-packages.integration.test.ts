@@ -7,6 +7,7 @@ import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import * as boot from '../system-boot-identity'
 import * as processes from '../windows-process-query'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
+import * as recovery from './kernel-process-recovery.windows'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookRuntimeService } from './runtime-service'
 
@@ -21,6 +22,16 @@ const changed = { ...original, bootIdentity: 'windows-boot:22222222-2222-4222-82
 
 it.each([
   { scenario: 'same GUID and missing host', current: original, outcome: 'blocked' },
+  {
+    scenario: 'cancel during reboot verification with a parallel retry',
+    current: original,
+    outcome: 'cancel'
+  },
+  {
+    scenario: 'same GUID with a verified subsequent full boot',
+    current: original,
+    outcome: 'restarted'
+  },
   { scenario: 'different GUID on same machine', current: changed, outcome: 'released' },
   { scenario: 'matching terminal proof', current: original, terminal: true, outcome: 'released' },
   {
@@ -68,6 +79,21 @@ it.each([
     reused ? '639000000000000000' : undefined
   )
   vi.spyOn(processes, 'windowsProcessCommandLine').mockReturnValue('unrelated.exe')
+  const checkpoint = vi.spyOn(recovery, 'readWindowsBootCheckpoint').mockResolvedValue(undefined)
+  let cancellation: AbortController | undefined
+  if (outcome === 'restarted' || outcome === 'cancel') {
+    const anchor = { bootId: 48, recordId: 1234, digest: 'b'.repeat(64) }
+    checkpoint.mockResolvedValueOnce(anchor)
+    const before = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    await before.recover({ allowUnverifiedReceipts: true })
+    expect(before.environmentBlocker('default-python')).toBe('kernel_cleanup_unverified')
+    checkpoint.mockImplementation(async (saved) => {
+      expect(saved).toEqual(anchor)
+      if (outcome === 'cancel' && !cancellation) return undefined
+      cancellation?.abort(new Error('cancelled during reboot verification'))
+      return 'restarted'
+    })
+  }
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.setTimerTickMode('nextTimerAsync')
   const installPackagesImpl = vi.fn(async () => ({ ok: true, needsRestart: false, log: '' }))
@@ -103,15 +129,18 @@ it.each([
     },
     installPackagesImpl
   })
-  const install = (spec: string): ReturnType<typeof service.managePackages> =>
-    service.managePackages({
-      projectId: 'project',
-      sessionId: '405',
-      workspaceCwd: root,
-      language: 'python',
-      operation: 'install',
-      packages: [spec]
-    })
+  const install = (spec: string, signal?: AbortSignal): ReturnType<typeof service.managePackages> =>
+    service.managePackages(
+      {
+        projectId: 'project',
+        sessionId: '405',
+        workspaceCwd: root,
+        language: 'python',
+        operation: 'install',
+        packages: [spec]
+      },
+      signal
+    )
   try {
     await expect(install('packaging==26.3')).resolves.toMatchObject({
       ok: true,
@@ -119,7 +148,11 @@ it.each([
       packageChanges: [{ name: 'packaging', change: 'unchanged', afterVersion: '26.3' }]
     })
     expect(installPackagesImpl).not.toHaveBeenCalled()
-    const result = await install('boltons==24.0.0')
+    if (outcome === 'cancel') cancellation = new AbortController()
+    const cancelled = cancellation ? install('boltons==24.0.0', cancellation.signal) : undefined
+    const [result, aborted] = await Promise.all([install('boltons==24.0.0'), cancelled])
+    if (cancellation)
+      expect(aborted).toMatchObject({ ok: false, error: 'cancelled during reboot verification' })
     if (outcome !== 'blocked') {
       expect(result).toMatchObject({ ok: true, environmentName: 'default-python' })
       expect(installPackagesImpl).toHaveBeenCalledExactlyOnceWith(
