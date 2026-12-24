@@ -830,6 +830,7 @@ describe('KernelProcessLifecycleOwner', () => {
   )
 
   it('admits the original Windows kernel only after observing a later boot on the same host', async () => {
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
     root = await mkdtemp(join(tmpdir(), 'kernel-windows-reboot-'))
     const options = { storageRoot: root, platform: 'win32' as const }
     const previous = new KernelProcessLifecycleOwner(options)
@@ -921,6 +922,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const scope = { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' }
     owner.recordSpawned(owner.beginSpawn(scope, undefined, undefined, true), { pid: 4242 })
     inspectWindowsJob.mockResolvedValue('windows-job-unscoped')
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
     const reopen = (boot: string, host = 'a'): KernelProcessLifecycleOwner =>
       new KernelProcessLifecycleOwner({
         ...options,

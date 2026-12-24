@@ -14,6 +14,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
   isOwnedPosixProcessGroupAlive,
@@ -91,6 +93,7 @@ type KernelProcessReceipt = Readonly<{
 type KernelProcessProbe = 'active' | 'dead' | 'owned' | 'reused' | 'unknown' | WindowsJobDeferral
 
 const SCOPED_RECOVERY_CACHE_MAX = 256
+const recoveryLog = createLogger('notebook:windows-recovery')
 
 type ScopedRecoveryResult = Readonly<{
   directoryMtimeMs: number | undefined
@@ -113,6 +116,7 @@ type RecoveryDiagnostic = Readonly<
 >
 
 type KernelProcessRecoveryController = Readonly<{
+  windowsHostExited?(pid: number): boolean
   probe(
     record: Readonly<KernelProcessRecord>,
     checkpoint?: (identities: DarwinRecoveryIdentity[]) => void
@@ -132,6 +136,7 @@ type KernelProcessRecoveryOptions = Readonly<{
   targetLaneKey?: string
   // Targeted environment recovery only settles receipts explicitly matching this environment.
   targetEnvironment?: string
+  onActiveReceipt?: (receiptId: string) => void
 }>
 
 type KernelProcessLifecycleOwnerOptions = Readonly<{
@@ -182,11 +187,13 @@ const hasReceiptFilePrefix = (name: string, prefix: string): boolean =>
   name.startsWith(`${prefix}.pending.`) || name.startsWith(`${prefix}.active.`)
 
 const recordMatchesFileName = (name: string, record: KernelProcessRecord): boolean => {
-  if (record.windowsJobName) {
-    const prefix = recordFilePrefix(record)
-    if (name === `${prefix}.pending.${record.receiptId}.json`) return record.pid === undefined
+  if (record.platform === 'win32') {
     const pid = record.pid ?? Number(name.match(/\.active\.(\d+)\./)?.[1])
-    return isPositivePid(pid) && name === `${prefix}.active.${pid}.${record.receiptId}.json`
+    const state = isPositivePid(pid) ? `active.${pid}` : 'pending'
+    const suffix = `.${state}.${record.receiptId}.json`
+    return (
+      name === recordFilePrefix(record) + suffix || name === legacyRecordFilePrefix(record) + suffix
+    )
   }
   return (
     hasReceiptFilePrefix(name, recordFilePrefix(record)) ||
@@ -352,25 +359,11 @@ const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
   // Carry the verified identity from probe to terminate for this recovery attempt.
   const verifiedHostStartTicks = new WeakMap<Readonly<KernelProcessRecord>, string>()
   return {
+    windowsHostExited: (pid) => windowsProcessStartTicks(pid) === undefined,
     probe: async (record) => {
       if (record.platform !== 'win32') return 'dead'
       if (record.windowsJobName) {
-        const state = await inspectWindowsJob(record.windowsJobName, record.windowsJobScope)
-        // Older Local names cannot prove absence across sessions. The supervisor's terminal
-        // proof covers the workload only, so also require the outer host to have exited.
-        if (
-          state === 'windows-job-unscoped' &&
-          record.pid &&
-          record.windowsProcessTreeProof &&
-          proofFileConfirmsWindowsProcessTreeReaped(record.windowsProcessTreeProof)
-        ) {
-          try {
-            if (windowsProcessStartTicks(record.pid) === undefined) return 'dead'
-          } catch {
-            return 'windows-job-unknown'
-          }
-        }
-        return state
+        return inspectWindowsJob(record.windowsJobName, record.windowsJobScope)
       }
       const { pid, windowsProcessTreeProof: proof } = record
       if (!pid || !proof) return 'unknown'
@@ -379,7 +372,7 @@ const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
         const startTicks = windowsProcessStartTicks(pid)
         // Exited intermediate parents disappear from snapshots even if their children survive.
         if (startTicks === undefined) {
-          return (await requestWindowsProcessTreeReap(proof)) ? 'dead' : 'unknown'
+          return proofFileConfirmsWindowsProcessTreeReaped(proof) ? 'dead' : 'unknown'
         }
         // Legacy receipts lack a recorded creation time. Read it around the ownership check so a
         // PID recycled during that check cannot supply the verified host's identity.
@@ -477,7 +470,8 @@ class KernelProcessLifecycleOwner {
   private readonly onRecoveryDeferred: KernelProcessLifecycleOwnerOptions['onRecoveryDeferred']
   private readonly reportedDeferredRecoveries = new Map<string, DeferredRecovery['reason']>()
   private readonly pendingReceiptIds = new Set<string>()
-  private readonly jobRecoveries = new Map<string, Promise<DeferredRecovery | undefined>>()
+  private readonly windowsRecoveries = new Map<string, Promise<DeferredRecovery | undefined>>()
+  private readonly legacyWindowsOutcomes = new Map<string, string>()
   private recovery: Promise<void> | undefined
   private scopedRecoveryTail: Promise<void> = Promise.resolve()
   private readonly scopedRecoveries = new Map<string, Promise<void>>()
@@ -567,31 +561,49 @@ class KernelProcessLifecycleOwner {
 
   hasReceiptsForEnvironment(
     environment: string,
+    options: { previousOwnerOnly?: boolean; activeEpochIds?: ReadonlySet<string> } = {}
+  ): boolean {
+    return this.environmentBlocker(environment, options) !== undefined
+  }
+
+  environmentBlocker(
+    environment: string,
     {
       previousOwnerOnly = false,
-      activeEpochIds
-    }: { previousOwnerOnly?: boolean; activeEpochIds?: ReadonlySet<string> } = {}
-  ): boolean {
+      activeEpochIds,
+      activeReceiptIds
+    }: {
+      previousOwnerOnly?: boolean
+      activeEpochIds?: ReadonlySet<string>
+      activeReceiptIds?: ReadonlySet<string>
+    } = {}
+  ): 'kernel_in_use' | 'kernel_record_unreadable' | 'kernel_cleanup_unverified' | undefined {
+    let unresolved = false
+    let active = false
     try {
       for (const name of readdirSync(this.directory)) {
         if (!name.endsWith('.json')) continue
         const record = decodeRecord(readFileSync(join(this.directory, name), 'utf8'))
         // An unreadable or mismatched receipt cannot rule out ownership of this prefix.
-        if (!record || !recordMatchesFileName(name, record)) return true
+        if (!record || !recordMatchesFileName(name, record)) return 'kernel_record_unreadable'
         if (
           record.ownerInstanceId === this.ownerInstanceId &&
           (previousOwnerOnly || activeEpochIds?.has(record.kernelEpochId))
         ) {
           continue
         }
-        if (this.recordMatchesEnvironment(record, environment, { includeUnknown: true }))
-          return true
+        if (!this.recordMatchesEnvironment(record, environment, { includeUnknown: true })) continue
+        unresolved = true
+        if (activeReceiptIds?.has(record.receiptId)) active = true
       }
-      return false
+      if (active) return 'kernel_in_use'
+      return unresolved ? 'kernel_cleanup_unverified' : undefined
     } catch (error) {
       // An intent can become active while reading the ledger. Only absence of the directory itself
       // establishes that no receipt can remain.
-      return (error as NodeJS.ErrnoException).code !== 'ENOENT' || existsSync(this.directory)
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(this.directory)
+        ? undefined
+        : 'kernel_record_unreadable'
     }
   }
 
@@ -905,9 +917,11 @@ class KernelProcessLifecycleOwner {
       }
 
       try {
-        const outcome = await (record.windowsJobName && this.platform === 'win32'
-          ? this.recoverWindowsJob(name, path, record, currentWindowsBoot)
-          : this.recoverActiveReceipt(name, path, record, currentWindowsBoot))
+        const windows = this.platform === 'win32' && record.platform === 'win32'
+        const outcome = windows
+          ? await this.recoverWindows(name, path, record, currentWindowsBoot, options)
+          : await this.recoverActiveReceipt(name, path, record)
+        if (outcome?.reason === 'active-process') options.onActiveReceipt?.(record.receiptId)
         if (outcome) defer(name, outcome, record)
         else this.reportedDeferredRecoveries.delete(name)
       } catch (error) {
@@ -947,49 +961,102 @@ class KernelProcessLifecycleOwner {
     })
   }
 
-  private recoverWindowsJob(
+  private async recoverWindows(
     name: string,
     path: string,
     record: KernelProcessRecord,
-    currentWindowsBoot: typeof readWindowsBootObservation
+    currentWindowsBoot: typeof readWindowsBootObservation,
+    options: KernelProcessRecoveryOptions
   ): Promise<DeferredRecovery | undefined> {
-    const key = JSON.stringify(record)
-    const pending = this.jobRecoveries.get(key)
+    const pending = this.windowsRecoveries.get(path)
     if (pending) return pending
-    const recovery = this.recoverActiveReceipt(name, path, record, currentWindowsBoot).finally(() =>
-      this.jobRecoveries.delete(key)
-    )
-    this.jobRecoveries.set(key, recovery)
-    return recovery
+    const start = performance.now()
+    const stage = options.targetEnvironment
+      ? 'environment'
+      : options.targetLaneKey
+        ? 'lane'
+        : 'global'
+    const windows = { original: { ...record }, currentWindowsBoot, boot: 'unavailable' }
+    const recovery = this.recoverActiveReceipt(name, path, record, windows)
+    this.windowsRecoveries.set(path, recovery)
+    let outcome = 'cleanup-failed'
+    try {
+      const deferred = await recovery
+      outcome = deferred?.reason ?? (windows.boot === 'changed' ? 'reboot' : 'terminal-proof')
+      return deferred
+    } finally {
+      this.windowsRecoveries.delete(path)
+      const state = windows.boot + ':' + outcome
+      if (
+        !record.windowsJobName &&
+        (this.legacyWindowsOutcomes.get(path) !== state || outcome === 'cleanup-failed')
+      ) {
+        recoveryLog.info('Legacy Windows kernel recovery', {
+          stage,
+          boot: windows.boot,
+          outcome,
+          elapsedMs: Math.round(performance.now() - start)
+        })
+        this.legacyWindowsOutcomes.delete(path)
+        if (outcome === 'unverified-process' || outcome === 'termination-unconfirmed') {
+          this.legacyWindowsOutcomes.set(path, state)
+          if (this.legacyWindowsOutcomes.size > SCOPED_RECOVERY_CACHE_MAX) {
+            const oldest = this.legacyWindowsOutcomes.keys().next().value
+            if (oldest !== undefined) this.legacyWindowsOutcomes.delete(oldest)
+          }
+        }
+      }
+    }
   }
 
   private async recoverActiveReceipt(
     name: string,
     path: string,
     record: KernelProcessRecord,
-    currentWindowsBoot: typeof readWindowsBootObservation
+    windows?: {
+      original: KernelProcessRecord
+      currentWindowsBoot: typeof readWindowsBootObservation
+      boot: string
+    }
   ): Promise<DeferredRecovery | undefined> {
-    const jobSnapshot = record.windowsJobName ? JSON.stringify(record) : undefined
+    const original = windows?.original
     const settle = (): DeferredRecovery | undefined => {
-      if (!this.removeIfOwned(path, record.receiptId, jobSnapshot))
+      if (!this.removeIfOwned(path, record.receiptId, original))
         return { reason: 'receipt-changed' }
       removeWindowsProcessTreeProof(record.windowsProcessTreeProof)
       return undefined
     }
-    const legacyWindows =
-      this.platform === 'win32' && record.platform === 'win32' && !record.windowsJobName
-    if (legacyWindows && record.windowsBootObservation) {
-      const current = await currentWindowsBoot()
-      if (
-        current?.hostHash === record.windowsBootObservation.hostHash &&
-        hasSystemRestarted(record.windowsBootObservation.bootIdentity, current.bootIdentity)
-      ) {
-        return settle()
-      }
-    }
     if (!record.pid) {
       const encodedPid = name.match(/\.active\.(\d+)\./)?.[1]
       if (encodedPid && isPositivePid(Number(encodedPid))) record.pid = Number(encodedPid)
+    }
+    // Check membership before considering fallback evidence. A Local name from an older
+    // receipt can only establish absence together with independent proof of exit.
+    const job = windows && record.windowsJobName ? await this.controller.probe(record) : undefined
+    const legacy = !job || job === 'windows-job-unscoped' ? windows : undefined
+    if (legacy && record.windowsBootObservation) {
+      const current = await legacy.currentWindowsBoot()
+      if (!isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
+        return { reason: 'receipt-changed' }
+      if (current && current.hostHash !== record.windowsBootObservation.hostHash) {
+        legacy.boot = 'different-host'
+        return { reason: 'unverified-process', probe: 'unknown' }
+      }
+      if (
+        current &&
+        hasSystemRestarted(record.windowsBootObservation.bootIdentity, current.bootIdentity)
+      ) {
+        legacy.boot = 'changed'
+        // A live or inaccessible host contradicts reboot evidence. Never signal a recycled PID.
+        const exited =
+          record.pid &&
+          (this.controller.windowsHostExited
+            ? this.controller.windowsHostExited(record.pid)
+            : (await this.controller.probe(record)) === 'dead')
+        if (!exited) return { reason: 'unverified-process', probe: 'unknown' }
+        return settle()
+      }
+      if (current?.bootIdentity === record.windowsBootObservation.bootIdentity) legacy.boot = 'same'
     }
     const checkpoint = (identities: DarwinRecoveryIdentity[]): void => {
       // Remember uncertain associated members even if ownership cannot yet authorize a signal.
@@ -999,9 +1066,11 @@ class KernelProcessLifecycleOwner {
       record.darwinRecoveryProcesses = identities
       writeRecordSync(path, record)
     }
-    const probe = await (this.platform === 'darwin'
-      ? this.controller.probe(record, checkpoint)
-      : this.controller.probe(record))
+    const probe =
+      job ??
+      (await (this.platform === 'darwin'
+        ? this.controller.probe(record, checkpoint)
+        : this.controller.probe(record)))
     if (
       probe === 'dead' ||
       (probe === 'reused' &&
@@ -1011,28 +1080,27 @@ class KernelProcessLifecycleOwner {
     ) {
       return settle()
     }
-    if (probe === 'active') return { reason: 'active-process', probe }
-    if (probe === 'owned') {
+    if (probe === 'active' || probe === 'owned') {
+      if (original && !isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
+        return { reason: 'receipt-changed' }
+      if (probe === 'active') return { reason: 'active-process', probe }
       const result = await (this.platform === 'darwin'
         ? this.controller.terminate(record, checkpoint)
         : this.controller.terminate(record))
       if (result.reaped) return settle()
     }
-    if (probe === 'windows-job-unscoped') {
-      const current = await currentWindowsBoot()
-      const prior = record.windowsBootObservation
-      if (
-        prior &&
-        current?.hostHash === prior.hostHash &&
-        hasSystemRestarted(prior.bootIdentity, current.bootIdentity)
-      ) {
-        return settle()
-      }
-      if (current && !prior) this.checkpointWindowsBoot(path, record, current, jobSnapshot)
-    }
-    if (legacyWindows && !record.windowsBootObservation) {
-      const current = await currentWindowsBoot()
-      if (current) this.checkpointWindowsBoot(path, record, current)
+    // Terminal proof covers the inner workload. Also require the outer host to have exited.
+    if (
+      probe === 'windows-job-unscoped' &&
+      record.pid &&
+      record.windowsProcessTreeProof &&
+      proofFileConfirmsWindowsProcessTreeReaped(record.windowsProcessTreeProof) &&
+      this.controller.windowsHostExited?.(record.pid)
+    )
+      return settle()
+    if (legacy && !record.windowsBootObservation) {
+      const current = await legacy.currentWindowsBoot()
+      if (current) this.checkpointWindowsBoot(path, legacy.original, current)
     }
     if (probe !== 'owned' && probe !== 'unknown' && probe !== 'reused') return { reason: probe }
     return probe === 'owned'
@@ -1043,31 +1111,25 @@ class KernelProcessLifecycleOwner {
   private checkpointWindowsBoot(
     path: string,
     record: KernelProcessRecord,
-    observation: WindowsBootObservation,
-    jobSnapshot?: string
+    observation: WindowsBootObservation
   ): void {
     // A concurrent scan can settle or update the receipt while the OS query is in flight.
     // Preserve the first observation and never recreate a removed record.
     try {
       const latest = decodeRecord(readFileSync(path, 'utf8'))
-      if (
-        latest?.receiptId === record.receiptId &&
-        latest.ownerToken === record.ownerToken &&
-        (jobSnapshot ? JSON.stringify(latest) === jobSnapshot : !latest.windowsJobName) &&
-        !latest.windowsBootObservation
-      ) {
-        writeRecordSync(path, { ...latest, windowsBootObservation: observation })
+      if (isDeepStrictEqual(latest, record)) {
+        writeRecordSync(path, { ...record, windowsBootObservation: observation })
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
 
-  private removeIfOwned(path: string, receiptId: string, jobSnapshot?: string): boolean {
+  private removeIfOwned(path: string, receiptId: string, original?: KernelProcessRecord): boolean {
     try {
       const current = decodeRecord(readFileSync(path, 'utf8'))
       if (current?.receiptId !== receiptId) return false
-      if (jobSnapshot && JSON.stringify(current) !== jobSnapshot) return false
+      if (original && !isDeepStrictEqual(current, original)) return false
       const hostPid = current.pid ?? Number(basename(path).match(/\.active\.(\d+)\./)?.[1])
       if (isPositivePid(hostPid)) {
         // A stopped host may have been interrupted before renaming its updated receipt.

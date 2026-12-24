@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -124,6 +124,7 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
     const intent = owner.beginSpawn(scope, undefined, proof, true, await readWindowsJobScope())
     const workload = `
       const fs = require('node:fs')
+      fs.writeFileSync('ready', String(process.pid))
       setInterval(() => { if (fs.existsSync('finish')) process.exit(0) }, 20)
       setTimeout(() => process.exit(1), 25000)
     `
@@ -134,7 +135,7 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
         '-e',
         `
         require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(workload)}],
-          { stdio: 'ignore', windowsHide: true }).unref()
+          { detached: true, stdio: 'ignore', windowsHide: true }).unref()
         process.exit(1)
       `
       ],
@@ -151,7 +152,10 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
       environmentStateTracker: {
         prepareRun: vi.fn(),
         captureCompletedRun: vi.fn(),
-        inspectPackages: vi.fn(),
+        inspectPackages: vi.fn().mockResolvedValue({
+          inventory: { source: 'full-scan', validation: 'full-scan' },
+          packages: [{ requested: 'boltons==24.0.0', name: 'boltons', status: 'missing' }]
+        }),
         markPackageMutationDirty: vi.fn().mockResolvedValue(undefined),
         refreshAfterPackageMutation: vi.fn().mockResolvedValue({ result: 'success' })
       },
@@ -159,20 +163,31 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
     })
     try {
       await once(host, 'exit')
+      await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true), { timeout: 5000 })
       await service.recoverInterruptedOperations()
       expect(existsSync(receipt.path)).toBe(true)
       expect(existsSync(path)).toBe(true)
-      expect(installPackagesImpl).not.toHaveBeenCalled()
-      await writeFile(join(root, 'finish'), '')
-      await vi.waitFor(() => expect(inspectWindowsChildJobProcessIds(host)).toEqual([]))
-      const result = await service.managePackages({
+      const workloadPid = Number(await readFile(join(root, 'ready'), 'utf8'))
+      expect(inspectWindowsChildJobProcessIds(host)).toContain(workloadPid)
+      expect(service.hasUnreapedKernelProcesses('default-python')).toBe(true)
+      const request = {
         projectId: 'default-project',
         sessionId: 'fresh-session',
         workspaceCwd: root,
-        language: 'python',
-        operation: 'install',
+        language: 'python' as const,
+        operation: 'install' as const,
         packages: ['boltons==24.0.0']
+      }
+      await expect(service.managePackages(request)).resolves.toMatchObject({
+        ok: false,
+        reason: 'kernel_in_use',
+        installerStarted: false
       })
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      expect(inspectWindowsChildJobProcessIds(host)).toContain(workloadPid)
+      await writeFile(join(root, 'finish'), '')
+      await vi.waitFor(() => expect(inspectWindowsChildJobProcessIds(host)).toEqual([]))
+      const result = await service.managePackages(request)
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true })
       expect(installPackagesImpl).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ environment: 'default-python', packages: ['boltons==24.0.0'] }),
@@ -202,7 +217,9 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
       expect(String((await once(child.stdout, 'data'))[0]).trim()).toBe('41')
       const onRecoveryDeferred = vi.fn()
       const reopened = new KernelProcessLifecycleOwner({ storageRoot: root, onRecoveryDeferred })
-      await reopened.recover({ allowUnverifiedReceipts: true })
+      const onActiveReceipt = vi.fn()
+      await reopened.recover({ allowUnverifiedReceipts: true, onActiveReceipt })
+      expect(onActiveReceipt).toHaveBeenCalledExactlyOnceWith(receipt.receiptId)
       expect(existsSync(receipt.path)).toBe(true)
       expect(onRecoveryDeferred).toHaveBeenCalledWith(
         expect.objectContaining({ reason: 'active-process', probe: 'active' })

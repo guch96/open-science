@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
+import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { NotebookRunDocument } from '../../shared/notebook'
@@ -26,6 +27,88 @@ import { getNotebookSessionRoot } from './repository'
 import { NotebookRuntimeService } from './runtime-service'
 
 const resetRuntimeOwnership = configureTestRuntimeMetadata()
+
+it('preserves package write refusals through real stdio MCP and local RPC', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'notebook-package-stdio-'))
+  const scope = { projectId: 'project', sessionId: 'session', workspaceCwd: root }
+  const installPackagesImpl = vi.fn(async () => ({ ok: true, needsRestart: false, log: '' }))
+  const service = new NotebookRuntimeService({
+    platform: 'win32',
+    configRoot: root,
+    dataRoot: root,
+    projectId: scope.projectId,
+    memoryPolicy: healthyNotebookMemoryPolicy(),
+    installPackagesImpl
+  })
+  const rpc = new NotebookLocalRpcServer(service)
+  const client = new Client({ name: 'notebook-package-test', version: '1.0.0' })
+  try {
+    const previous = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    const intent = previous.beginSpawn({
+      laneKey: 'old-session',
+      processKey: 'python:default-python',
+      kernelEpochId: 'old-epoch'
+    })
+    previous.recordSpawned(intent, { pid: 4242 })
+    const { controller } = (
+      service as unknown as {
+        kernelProcessLifecycle: { controller: KernelProcessRecoveryController }
+      }
+    ).kernelProcessLifecycle
+    vi.spyOn(controller, 'probe').mockResolvedValue('unknown')
+    const entryPath = join(root, 'stdio.cjs')
+    await build({
+      stdin: {
+        contents: "require('./mcp-server').runNotebookMcpServer()",
+        resolveDir: __dirname
+      },
+      platform: 'node',
+      bundle: true,
+      outfile: entryPath
+    })
+    const connection = await rpc.issueSessionConnection(
+      scope.sessionId,
+      scope.projectId,
+      'root-frame-session',
+      true,
+      service.createExecutionIntent(scope)
+    )
+    const config = createNotebookMcpServerConfig({
+      ...scope,
+      ...connection,
+      command: process.execPath,
+      entryPath,
+      memoryTools: false
+    })
+    await client.connect(
+      new StdioClientTransport({
+        command: config.command,
+        args: config.args,
+        env: Object.fromEntries(config.env.map(({ name, value }) => [name, value]))
+      })
+    )
+    const reply = await client.callTool({
+      name: 'manage_packages',
+      arguments: { language: 'python', packages: ['boltons==24.0.0'] }
+    })
+    const [content] = reply.content as Array<{ text: string }>
+    expect(JSON.parse(content.text)).toMatchObject({
+      ok: false,
+      needsRestart: false,
+      reason: 'kernel_cleanup_unverified',
+      installerStarted: false,
+      error: 'Notebook processes using this environment could not be stopped.',
+      target: { language: 'python', environmentName: 'default-python' }
+    })
+    expect(installPackagesImpl).not.toHaveBeenCalled()
+  } finally {
+    await client.close()
+    await rpc.close()
+    await service.dispose()
+    await resetRuntimeOwnership()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 20_000)
 
 it.skipIf(process.platform === 'win32').each(['execute', 'shutdown'] as const)(
   'runs a real replacement REPL through MCP and rechecks late ownership evidence on %s',
