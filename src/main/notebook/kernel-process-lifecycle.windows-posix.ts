@@ -1016,6 +1016,14 @@ class KernelProcessLifecycleOwner {
   ): Promise<DeferredRecovery | undefined> {
     const original = legacy?.original
     const settle = (): DeferredRecovery | undefined => {
+      if (
+        legacy &&
+        legacy.boot !== 'changed' &&
+        record.windowsProcessTreeProof &&
+        !proofFileConfirmsWindowsProcessTreeReaped(record.windowsProcessTreeProof)
+      ) {
+        return { reason: 'unverified-process', probe: 'unknown' }
+      }
       if (!this.removeIfOwned(path, record.receiptId, original))
         return { reason: 'receipt-changed' }
       removeWindowsProcessTreeProof(record.windowsProcessTreeProof)

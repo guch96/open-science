@@ -1,10 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi, type Mock, type MockInstance } from 'vitest'
 
 import * as windows from '../windows-process-query'
-import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
+import {
+  KernelProcessLifecycleOwner,
+  type KernelProcessReceipt,
+  type KernelProcessRecord,
+  type WindowsProcessTreeProof
+} from './kernel-process-lifecycle.windows-posix'
 
 const info = vi.hoisted(() => vi.fn())
 vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
@@ -26,7 +31,15 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-function legacyReceipt() {
+function legacyReceipt(): {
+  owner: KernelProcessLifecycleOwner
+  host: MockInstance<typeof windows.windowsProcessStartTicks>
+  observe: Mock<() => Promise<typeof boot>>
+  receipt: KernelProcessReceipt
+  record: KernelProcessRecord
+  proof: WindowsProcessTreeProof
+  publish: (processState: string, token?: string) => void
+} {
   root = mkdtempSync(join(tmpdir(), 'legacy-notebook-'))
   const options = { storageRoot: root, platform: 'win32' as const }
   const previous = new KernelProcessLifecycleOwner(options)
@@ -44,12 +57,44 @@ function legacyReceipt() {
   const host = vi.spyOn(windows, 'windowsProcessStartTicks').mockReturnValue(undefined)
   const observe = vi.fn(async () => boot)
   const owner = new KernelProcessLifecycleOwner({ ...options, readWindowsBootObservation: observe })
-  function publish(processState: string, token = proof.token) {
+  function publish(processState: string, token = proof.token): void {
     writeFileSync(path, JSON.stringify({ version: 1, token, processState }))
   }
   publish('termination-unknown')
   return { owner, host, observe, receipt, record, proof, publish }
 }
+
+it('retries interrupted cleanup without losing the receipt or terminal proof', async () => {
+  const { owner, receipt, publish, proof } = legacyReceipt()
+  publish('never-started')
+  const draft = receipt.path + '.4242.tmp'
+  mkdirSync(draft)
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBe('kernel_cleanup_unverified')
+  expect(existsSync(proof.path)).toBe(true)
+  expect(info).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ outcome: 'cleanup-failed' })
+  )
+  rmSync(draft, { recursive: true })
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBeUndefined()
+  expect(existsSync(proof.path)).toBe(false)
+})
+
+it('keeps protection if terminal proof is replaced before settlement', async () => {
+  const { owner, host, publish } = legacyReceipt()
+  publish('started-and-reaped')
+  host.mockImplementationOnce(() => {
+    queueMicrotask(() => publish('termination-unknown'))
+    return undefined
+  })
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBe('kernel_cleanup_unverified')
+  publish('never-started')
+  await owner.recover(target)
+  expect(owner.environmentBlocker('default-python')).toBeUndefined()
+})
 
 it('uses an injected exit probe across a reboot without requiring Windows APIs', async () => {
   const { host } = legacyReceipt()
