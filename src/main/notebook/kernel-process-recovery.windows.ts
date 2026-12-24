@@ -68,6 +68,75 @@ async function query(script: string, name?: string): Promise<string | undefined>
   }
 }
 
+export type WindowsBootCheckpoint = Readonly<{ bootId: number; recordId: number; digest: string }>
+
+// System log order only. Match Kernel-Boot 20 (previous boot number) to 27 (boot
+// type) and the live BootId. Never infer an earlier boot from a file timestamp.
+const bootScript = `$ErrorActionPreference = 'Stop'
+$key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters'
+$live = (Get-ItemProperty -LiteralPath $key -Name BootId).BootId
+$events = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Boot'; Id=20,27} -MaxEvents 32)
+$hash = [Security.Cryptography.SHA256]::Create()
+for ($i=0; $i+1 -lt $events.Count; $i+=2) {
+  $boot = $events[$i]
+  $status = $events[$i+1]
+  if ($boot.Id -ne 27 -or $status.Id -ne 20 -or $status.RecordId -ge $boot.RecordId) { break }
+  $kind = ([xml]$boot.ToXml()).Event.EventData.Data | Where-Object Name -eq 'BootType'
+  $last = ([xml]$status.ToXml()).Event.EventData.Data | Where-Object Name -eq 'LastBootId'
+  if ($kind.InnerText -ne '0' -or $last.InnerText -notmatch '^[0-9]+$') { break }
+  $id = [long]$last.InnerText + 1
+  if ($id -ne ($live - $i/2)) { break }
+  $bytes = [Text.Encoding]::UTF8.GetBytes($status.ToXml() + $boot.ToXml())
+  $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+  "$id|$($boot.RecordId)|$digest"
+}`
+
+let bootHistory: Promise<WindowsBootCheckpoint[]> | undefined
+
+async function readBootHistory(): Promise<WindowsBootCheckpoint[]> {
+  const result = await query(bootScript)
+  if (!result) return []
+  const history: WindowsBootCheckpoint[] = []
+  for (const line of result.split(/\r?\n/)) {
+    const match = /^(\d+)\|(\d+)\|([a-f0-9]{64})$/.exec(line)
+    if (!match) return []
+    const bootId = Number(match[1])
+    const recordId = Number(match[2])
+    if (
+      !Number.isSafeInteger(bootId) ||
+      bootId <= 0 ||
+      !Number.isSafeInteger(recordId) ||
+      recordId <= 0
+    )
+      return []
+    const newer = history.at(-1)
+    if (newer && (newer.bootId !== bootId + 1 || newer.recordId <= recordId)) return []
+    history.push({ bootId, recordId, digest: match[3] })
+  }
+  return history
+}
+
+export async function readWindowsBootCheckpoint(
+  previous?: WindowsBootCheckpoint
+): Promise<WindowsBootCheckpoint | 'restarted' | undefined> {
+  // A running backend cannot span a full restart. Retry unavailable observations.
+  const history = await (bootHistory ??= readBootHistory())
+  if (!history.length) {
+    bootHistory = undefined
+    return
+  }
+  if (!previous) return history[0]
+  const index = history.findIndex(
+    (entry) =>
+      entry.bootId === previous.bootId &&
+      entry.recordId === previous.recordId &&
+      entry.digest === previous.digest
+  )
+  if (index > 0) return 'restarted'
+  // Lost continuity can only establish a fresh baseline.
+  if (index < 0) return history[0]
+}
+
 let scopeRead: Promise<string | undefined> | undefined
 
 export function readWindowsJobScope(): Promise<string | undefined> {

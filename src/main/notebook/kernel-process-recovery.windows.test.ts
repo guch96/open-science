@@ -8,11 +8,42 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inspectWindowsChildJobProcessIds, spawnWindowsOwnedProcess } from '../process-tree-windows'
 import * as windowsProcessQuery from '../windows-process-query'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
-import { inspectWindowsJob, readWindowsJobScope } from './kernel-process-recovery.windows'
+import {
+  inspectWindowsJob,
+  readWindowsBootCheckpoint,
+  readWindowsJobScope
+} from './kernel-process-recovery.windows'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookRuntimeService } from './runtime-service'
 
 const scope = { laneKey: 'old-session', processKey: 'python:default-python', kernelEpochId: 'old' }
+
+it.runIf(process.env.RUN_WINDOWS_BOOT_CHECKPOINT === '1')(
+  'keeps an observed Windows boot protected on recheck',
+  async () => {
+    const current = await readWindowsBootCheckpoint()
+    expect(current).toEqual({
+      bootId: expect.any(Number),
+      recordId: expect.any(Number),
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/)
+    })
+    if (current && current !== 'restarted') {
+      expect(await readWindowsBootCheckpoint(current)).toBeUndefined()
+      const previous = process.env.KR_PREVIOUS_BOOT
+      if (previous) {
+        const anchor = JSON.parse(previous)
+        expect(await readWindowsBootCheckpoint(anchor)).toBe('restarted')
+        expect(await readWindowsBootCheckpoint({ ...anchor, digest: '0'.repeat(64) })).toEqual(
+          current
+        )
+        expect(
+          await readWindowsBootCheckpoint({ ...anchor, recordId: anchor.recordId + 1 })
+        ).toEqual(current)
+      }
+    }
+  },
+  15000
+)
 
 describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', () => {
   let root: string
