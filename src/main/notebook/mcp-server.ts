@@ -56,7 +56,7 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'Use `repl_execute` call forms; batch safe independent operations.',
   'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
   'Edit drafts via `notebook_execute`. `notebookPath` is Notebook-relative. Keep saved paths and originals. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`.',
-  'Versions: inspect_packages. Installs: manage_packages. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
+  'Versions: `inspect_packages`. Installs: `manage_packages`. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
   'Pre-install kernel refusal: no restart/shutdown, package/runtime/channel switch or replay. Recheck only on new user request or verified change.',
   'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
   'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
