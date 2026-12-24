@@ -89,7 +89,7 @@ type KernelProcessReceipt = Readonly<{
   laneKey: string
 }>
 
-type KernelProcessProbe = 'dead' | 'owned' | 'reused' | 'unknown'
+type KernelProcessProbe = 'active' | 'dead' | 'owned' | 'reused' | 'unknown'
 
 const SCOPED_RECOVERY_CACHE_MAX = 256
 const recoveryLog = createLogger('notebook:windows-recovery')
@@ -99,6 +99,7 @@ type ScopedRecoveryResult = Readonly<{
 }>
 
 type DeferredRecovery =
+  | { reason: 'active-process'; probe: 'active' }
   | { reason: 'invalid-receipt' | 'receipt-changed' | 'cleanup-failed' }
   | { reason: 'unverified-process'; probe: 'unknown' | 'reused' }
   | { reason: 'termination-unconfirmed'; probe: 'owned'; reaped: false }
@@ -133,6 +134,7 @@ type KernelProcessRecoveryOptions = Readonly<{
   targetLaneKey?: string
   // Targeted environment recovery only settles receipts explicitly matching this environment.
   targetEnvironment?: string
+  onActiveReceipt?: (receiptId: string) => void
 }>
 
 type KernelProcessLifecycleOwnerOptions = Readonly<{
@@ -557,31 +559,49 @@ class KernelProcessLifecycleOwner {
 
   hasReceiptsForEnvironment(
     environment: string,
+    options: { previousOwnerOnly?: boolean; activeEpochIds?: ReadonlySet<string> } = {}
+  ): boolean {
+    return this.environmentBlocker(environment, options) !== undefined
+  }
+
+  environmentBlocker(
+    environment: string,
     {
       previousOwnerOnly = false,
-      activeEpochIds
-    }: { previousOwnerOnly?: boolean; activeEpochIds?: ReadonlySet<string> } = {}
-  ): boolean {
+      activeEpochIds,
+      activeReceiptIds
+    }: {
+      previousOwnerOnly?: boolean
+      activeEpochIds?: ReadonlySet<string>
+      activeReceiptIds?: ReadonlySet<string>
+    } = {}
+  ): 'kernel_in_use' | 'kernel_record_unreadable' | 'kernel_cleanup_unverified' | undefined {
+    let unresolved = false
+    let active = false
     try {
       for (const name of readdirSync(this.directory)) {
         if (!name.endsWith('.json')) continue
         const record = decodeRecord(readFileSync(join(this.directory, name), 'utf8'))
         // An unreadable or mismatched receipt cannot rule out ownership of this prefix.
-        if (!record || !recordMatchesFileName(name, record)) return true
+        if (!record || !recordMatchesFileName(name, record)) return 'kernel_record_unreadable'
         if (
           record.ownerInstanceId === this.ownerInstanceId &&
           (previousOwnerOnly || activeEpochIds?.has(record.kernelEpochId))
         ) {
           continue
         }
-        if (this.recordMatchesEnvironment(record, environment, { includeUnknown: true }))
-          return true
+        if (!this.recordMatchesEnvironment(record, environment, { includeUnknown: true })) continue
+        unresolved = true
+        if (activeReceiptIds?.has(record.receiptId)) active = true
       }
-      return false
+      if (active) return 'kernel_in_use'
+      return unresolved ? 'kernel_cleanup_unverified' : undefined
     } catch (error) {
       // An intent can become active while reading the ledger. Only absence of the directory itself
       // establishes that no receipt can remain.
-      return (error as NodeJS.ErrnoException).code !== 'ENOENT' || existsSync(this.directory)
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(this.directory)
+        ? undefined
+        : 'kernel_record_unreadable'
     }
   }
 
@@ -899,6 +919,7 @@ class KernelProcessLifecycleOwner {
         const outcome = legacyWindows
           ? await this.recoverLegacyWindows(name, path, record, currentWindowsBoot, options)
           : await this.recoverActiveReceipt(name, path, record)
+        if (outcome?.reason === 'active-process') options.onActiveReceipt?.(record.receiptId)
         if (outcome) defer(name, outcome, record)
         else this.reportedDeferredRecoveries.delete(name)
       } catch (error) {
@@ -1048,6 +1069,7 @@ class KernelProcessLifecycleOwner {
     ) {
       return settle()
     }
+    if (probe === 'active') return { reason: 'active-process', probe }
     if (probe === 'owned') {
       if (original && !isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
         return { reason: 'receipt-changed' }

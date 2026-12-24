@@ -1552,6 +1552,7 @@ const compactManagePackagesResult = (raw: unknown): unknown => {
   const base = {
     ok: result.ok,
     needsRestart: result.needsRestart,
+    ...pickDefined(result, ['reason', 'installerStarted']),
     ...(diagnostics ? { diagnostics } : {}),
     ...(attempts.length ? { attempts } : {}),
     ...(result.ok === false && Array.isArray(result.attempts) && result.attempts.length > 8
