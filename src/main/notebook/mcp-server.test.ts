@@ -3002,6 +3002,7 @@ describe('compactManagePackagesResult', () => {
           label: 'default-python',
           prefix: '/runtime/envs/default-python'
         },
+        failureStage: 'verification',
         error: 'Package installation could not be verified: dplyr.'
       })
     ).toEqual({
@@ -3016,6 +3017,7 @@ describe('compactManagePackagesResult', () => {
         label: 'default-python',
         prefix: '/runtime/envs/default-python'
       },
+      failureStage: 'verification',
       error: 'Package installation could not be verified: dplyr.',
       diagnostics: 'very verbose diagnostics'
     })

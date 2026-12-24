@@ -131,7 +131,7 @@ const WorkspaceManagePackagesActivityRow = ({
       'Notebook processes using this environment could not be stopped.'
   const unconfirmed = phase === 'completed' && result?.ok !== true && result?.ok !== false
   const isFailed = phase === 'failed' || result?.ok === false || unconfirmed
-  const checking = isActive && !isRemoving && result?.installerStarted !== true
+  const checking = isActive && !isRemoving && result?.installerStarted === false
   const refusal = legacy
     ? 'kernel_cleanup_unverified'
     : result?.ok === false &&
@@ -266,6 +266,7 @@ const WorkspaceManagePackagesActivityRow = ({
   const elapsedUntil = isActive ? now : activity.updatedAt
   const showDetails = isActive || isExpanded
   const verificationFailed =
+    result?.failureStage === 'verification' ||
     (result?.verification as { result?: string } | undefined)?.result === 'failure'
   const installerFailed =
     Array.isArray(result?.attempts) &&

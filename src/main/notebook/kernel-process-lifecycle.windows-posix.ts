@@ -341,23 +341,13 @@ const proofFileConfirmsWindowsProcessTreeReaped = (proof: WindowsProcessTreeProo
   }
 }
 
-const requestWindowsProcessTreeReap = async (proof: WindowsProcessTreeProof): Promise<boolean> => {
-  if (proofFileConfirmsWindowsProcessTreeReaped(proof)) return true
-  try {
-    writeFileSync(proof.requestPath, proof.token, { encoding: 'utf8', flag: 'wx' })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false
-  }
-  for (let attempt = 0; attempt < 160; attempt += 1) {
-    if (proofFileConfirmsWindowsProcessTreeReaped(proof)) return true
-    await new Promise<void>((resolve) => setTimeout(resolve, 25))
-  }
-  return false
+type WindowsRecovery = {
+  original: KernelProcessRecord
+  currentWindowsBoot: typeof readWindowsBootObservation
+  boot: 'unavailable' | 'different-host' | 'same' | 'changed'
 }
 
 const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
-  // Carry the verified identity from probe to terminate for this recovery attempt.
-  const verifiedHostStartTicks = new WeakMap<Readonly<KernelProcessRecord>, string>()
   return {
     windowsHostExited: (pid) => windowsProcessStartTicks(pid) === undefined,
     probe: async (record) => {
@@ -367,7 +357,6 @@ const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
       }
       const { pid, windowsProcessTreeProof: proof } = record
       if (!pid || !proof) return 'unknown'
-      verifiedHostStartTicks.delete(record)
       try {
         const startTicks = windowsProcessStartTicks(pid)
         // Exited intermediate parents disappear from snapshots even if their children survive.
@@ -382,31 +371,13 @@ const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
         ) {
           return 'unknown'
         }
-        verifiedHostStartTicks.set(record, startTicks)
-        return 'owned'
+        return 'active'
       } catch {
         return 'unknown'
       }
     },
-    terminate: async (record) => {
-      const { pid, windowsProcessTreeProof: proof } = record
-      const startTicks = verifiedHostStartTicks.get(record)
-      verifiedHostStartTicks.delete(record)
-      if (
-        !pid ||
-        !proof ||
-        startTicks === undefined ||
-        !(await requestWindowsProcessTreeReap(proof))
-      ) {
-        return { reaped: false }
-      }
-      try {
-        // A missing process or a different creation time proves that the verified host exited.
-        return { reaped: windowsProcessStartTicks(pid) !== startTicks }
-      } catch {
-        return { reaped: false }
-      }
-    }
+    // A matching host identity does not grant recovery authority to stop it.
+    terminate: async () => ({ reaped: false })
   }
 }
 
@@ -856,6 +827,14 @@ class KernelProcessLifecycleOwner {
         }
         const ownedIntent =
           pendingRecord && recordMatchesFileName(name, pendingRecord) ? pendingRecord : undefined
+        if (
+          options.allowUnverifiedReceipts &&
+          this.platform === 'win32' &&
+          ownedIntent?.platform !== 'win32'
+        ) {
+          defer(name, { reason: 'invalid-receipt' })
+          continue
+        }
         if (ownedIntent && options.allowUnverifiedReceipts) {
           if (
             options.targetLaneKey !== undefined &&
@@ -976,7 +955,11 @@ class KernelProcessLifecycleOwner {
       : options.targetLaneKey
         ? 'lane'
         : 'global'
-    const windows = { original: { ...record }, currentWindowsBoot, boot: 'unavailable' }
+    const windows: WindowsRecovery = {
+      original: { ...record },
+      currentWindowsBoot,
+      boot: 'unavailable'
+    }
     const recovery = this.recoverActiveReceipt(name, path, record, windows)
     this.windowsRecoveries.set(path, recovery)
     let outcome = 'cleanup-failed'
@@ -1013,11 +996,7 @@ class KernelProcessLifecycleOwner {
     name: string,
     path: string,
     record: KernelProcessRecord,
-    windows?: {
-      original: KernelProcessRecord
-      currentWindowsBoot: typeof readWindowsBootObservation
-      boot: string
-    }
+    windows?: WindowsRecovery
   ): Promise<DeferredRecovery | undefined> {
     const original = windows?.original
     if (!record.pid) {
@@ -1079,19 +1058,16 @@ class KernelProcessLifecycleOwner {
       (await (this.platform === 'darwin'
         ? this.controller.probe(record, checkpoint)
         : this.controller.probe(record)))
-    if (
-      probe === 'dead' ||
-      (probe === 'reused' &&
-        (record.platform !== 'win32' ||
-          !record.windowsProcessTreeProof ||
-          (await requestWindowsProcessTreeReap(record.windowsProcessTreeProof))))
-    ) {
-      return settle()
+    if (probe === 'reused' && record.platform === 'win32') {
+      const proof = record.windowsProcessTreeProof
+      if (!proof || !proofFileConfirmsWindowsProcessTreeReaped(proof))
+        return { reason: 'unverified-process', probe }
     }
+    if (probe === 'dead' || probe === 'reused') return settle()
     if (probe === 'active' || probe === 'owned') {
       if (original && !isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
         return { reason: 'receipt-changed' }
-      if (probe === 'active') return { reason: 'active-process', probe }
+      if (probe === 'active' || windows) return { reason: 'active-process', probe: 'active' }
       const result = await (this.platform === 'darwin'
         ? this.controller.terminate(record, checkpoint)
         : this.controller.terminate(record))
@@ -1110,7 +1086,7 @@ class KernelProcessLifecycleOwner {
       const current = await legacy.currentWindowsBoot()
       if (current) this.checkpointWindowsBoot(path, legacy.original, current)
     }
-    if (probe !== 'owned' && probe !== 'unknown' && probe !== 'reused') return { reason: probe }
+    if (probe !== 'owned' && probe !== 'unknown') return { reason: probe }
     return probe === 'owned'
       ? { reason: 'termination-unconfirmed', probe, reaped: false }
       : { reason: 'unverified-process', probe }

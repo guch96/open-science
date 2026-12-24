@@ -767,7 +767,11 @@ describe('WorkspaceActivityGroup i18n', () => {
           finish = () => resolve({ sessionId: '405' })
         })
       )
-      act(() => button('analysis')?.click())
+      const selected = button('analysis')!
+      act(() => selected.click())
+      expect(selected.getAttribute('aria-busy')).toBe('true')
+      expect(selected.querySelector('.button-feedback')?.textContent).toBe('Checking…')
+      expect(button('Recheck')?.getAttribute('aria-busy')).toBe('false')
       renderInstall(refusal, 'completed', true, 'install', controls)
       await act(async () => finish())
       expect(prepare).toHaveBeenCalledOnce()
@@ -801,15 +805,20 @@ describe('WorkspaceActivityGroup i18n', () => {
     expect(container.textContent).not.toMatch(/Install|Removing|Removed|secret/)
   })
 
-  it('distinguishes checking, missing receipts, verification failure and late success after cancellation', () => {
+  it('preserves ordinary install progress until an explicit check signal', () => {
     renderInstall(undefined, 'in_progress')
+    expect(container.textContent).toContain('Installing 1 package')
+    renderInstall({ installerStarted: false }, 'in_progress')
     expect(container.textContent).toContain('Checking environment…')
+  })
+
+  it('distinguishes missing receipts, verification failure and late success after cancellation', () => {
     renderInstall('Tool call finished')
     expect(container.textContent).toContain('Installation unconfirmed')
     expect(container.textContent).not.toMatch(/Installed|Open Compute/)
     renderInstall({
       ok: false,
-      verification: { result: 'failure' },
+      failureStage: 'verification',
       error: 'Inventory unavailable'
     })
     expect(container.textContent).toContain('Package verification failed')

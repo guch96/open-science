@@ -48,7 +48,9 @@ function RecoveryActions({
   const { t } = useTranslation()
   const openCompute = useNotebookMemoryNoticeStore((state) => state.openCompute)
   const [choices, setChoices] = useState<DiscoveredInterpreter[]>()
-  const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState<{ selected?: string }>()
+  const busy = checking !== undefined
+  const rechecking = busy && checking.selected === undefined
   const pending = useRef<symbol | null>(null)
   const {
     session: { sessionId },
@@ -83,7 +85,7 @@ function RecoveryActions({
     if (!canCheck || pending.current) return
     const attempt = Symbol()
     pending.current = attempt
-    setBusy(true)
+    setChecking({ selected })
     try {
       const [state, registry, enablement] = await Promise.all([
         window.api.notebook.state({ ...controls.session, deferImages: true, historyLimit: 1 }),
@@ -165,7 +167,7 @@ function RecoveryActions({
     } finally {
       if (pending.current === attempt) {
         pending.current = null
-        setBusy(false)
+        setChecking(undefined)
       }
     }
   }
@@ -176,11 +178,11 @@ function RecoveryActions({
           variant="outline"
           size="sm"
           disabled={busy}
-          aria-busy={busy}
+          aria-busy={rechecking}
           onClick={() => void check()}
         >
-          <span className="button-feedback" key={String(busy)}>
-            {busy ? t('Checking…') : t('Recheck')}
+          <span className="button-feedback" key={String(rechecking)}>
+            {rechecking ? t('Checking…') : t('Recheck')}
           </span>
         </Button>
       )}
@@ -204,17 +206,27 @@ function RecoveryActions({
                 </Button>
               </>
             )}
-            {choices.map((env) => (
-              <Button
-                key={env.envId}
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void check(env.envId)}
-              >
-                {env.label}
-              </Button>
-            ))}
+            {choices.map((env) => {
+              const selected = checking?.selected === env.envId
+              return (
+                <Button
+                  key={env.envId}
+                  size="sm"
+                  variant="outline"
+                  className="h-auto max-w-full whitespace-normal py-1"
+                  disabled={busy}
+                  aria-busy={selected}
+                  onClick={() => void check(env.envId)}
+                >
+                  <span
+                    className="button-feedback min-w-0 [overflow-wrap:anywhere]"
+                    key={String(selected)}
+                  >
+                    {selected ? t('Checking…') : env.label}
+                  </span>
+                </Button>
+              )
+            })}
           </>
         ) : (
           <span>

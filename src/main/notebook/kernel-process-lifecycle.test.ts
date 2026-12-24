@@ -199,6 +199,7 @@ describe('KernelProcessLifecycleOwner', () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-owner-'))
     const first = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform: 'linux',
       ownerInstanceId: 'owner-a',
       controller: {
         probe: vi.fn(async () => 'owned' as const),
@@ -221,6 +222,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const terminate = vi.fn(async () => ({ reaped: true }))
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform: 'linux',
       ownerInstanceId: 'owner-b',
       controller: { probe: vi.fn(async () => 'owned' as const), terminate }
     })
@@ -255,6 +257,7 @@ describe('KernelProcessLifecycleOwner', () => {
       root = await mkdtemp(join(tmpdir(), 'kernel-process-interrupted-receipt-'))
       const first = new KernelProcessLifecycleOwner({
         storageRoot: root,
+        platform: 'linux',
         ownerInstanceId: 'owner-a'
       })
       await first.ensureReady()
@@ -281,6 +284,7 @@ describe('KernelProcessLifecycleOwner', () => {
       })
       const restarted = new KernelProcessLifecycleOwner({
         storageRoot: root,
+        platform: 'linux',
         ownerInstanceId: 'owner-b',
         controller: { probe: async () => probe, terminate }
       })
@@ -602,7 +606,7 @@ describe('KernelProcessLifecycleOwner', () => {
   it('retries an owned process whose termination is still unconfirmed', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-termination-unconfirmed-'))
     const scope = { laneKey: 'lane-a', processKey: 'repl', kernelEpochId: 'epoch-a' }
-    const first = new KernelProcessLifecycleOwner({ storageRoot: root })
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'linux' })
     const receipt = first.recordSpawned(first.beginSpawn(scope, 'private-fixture-owner-token'), {
       pid: 4242,
       posixBirthToken: 'fixture-birth'
@@ -611,6 +615,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const onRecoveryDeferred = vi.fn()
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform: 'linux',
       controller: { probe: async () => 'owned', terminate },
       onRecoveryDeferred
     })
@@ -716,10 +721,10 @@ describe('KernelProcessLifecycleOwner', () => {
   const newWindowsStartTicks = '639293606473454459'
   it.each([
     ['exited', undefined, true, true],
-    ['reused', newWindowsStartTicks, true, true],
+    ['reused', newWindowsStartTicks, true, false],
     ['still running', oldWindowsStartTicks, true, false],
     ['inaccessible', new Error('Open process for query failed (5)'), true, false],
-    ['reused with wrong proof token', newWindowsStartTicks, false, false]
+    ['exited with wrong proof token', undefined, false, false]
   ] as const)(
     'settles a legacy Windows receipt only after valid proof and verified host exit (%s)',
     async (_state, finalStartTicks, validProof, settled) => {
@@ -752,25 +757,18 @@ describe('KernelProcessLifecycleOwner', () => {
         processState: 'started-and-reaped'
       })
 
-      vi.useFakeTimers()
-      try {
-        const recovery = restarted.ensureReadyForLane(scope.laneKey)
-        await vi.advanceTimersByTimeAsync(0)
-        await expect(readFile(proof.requestPath, 'utf8')).resolves.toBe(proof.token)
-        await expect(readFile(receipt.path, 'utf8')).resolves.toContain(receipt.receiptId)
-        if (finalStartTicks instanceof Error) {
-          hostIdentity.mockImplementation(() => {
-            throw finalStartTicks
-          })
-        } else {
-          hostIdentity.mockReturnValue(finalStartTicks)
-        }
-        await writeFile(proof.path, terminalProof)
-        await vi.runAllTimersAsync()
-        await recovery
-      } finally {
-        vi.useRealTimers()
+      await restarted.ensureReadyForLane(scope.laneKey)
+      await expect(readFile(proof.requestPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(receipt.path, 'utf8')).resolves.toContain(receipt.receiptId)
+      if (finalStartTicks instanceof Error) {
+        hostIdentity.mockImplementation(() => {
+          throw finalStartTicks
+        })
+      } else {
+        hostIdentity.mockReturnValue(finalStartTicks)
       }
+      await writeFile(proof.path, terminalProof)
+      await restarted.ensureReadyForLane(scope.laneKey)
 
       if (settled) {
         for (const path of [receipt.path, proof.path, proof.requestPath]) {

@@ -64,6 +64,49 @@ function legacyReceipt(): {
   return { owner, host, observe, receipt, record, proof, publish }
 }
 
+it.each(['malformed', 'mismatched'])(
+  'retains %s pending Windows records at startup',
+  async (kind) => {
+    root = mkdtempSync(join(tmpdir(), 'pending-notebook-'))
+    const options = { storageRoot: root, platform: 'win32' as const }
+    const intent = new KernelProcessLifecycleOwner(options).beginSpawn({
+      laneKey: 'old',
+      processKey: 'python:default-python',
+      kernelEpochId: 'old'
+    })
+    const contents =
+      kind === 'malformed' ? '{' : JSON.stringify({ ...intent.record, receiptId: 'replacement' })
+    writeFileSync(intent.path, contents)
+    const owner = new KernelProcessLifecycleOwner(options)
+    await owner.recover({ allowUnverifiedReceipts: true })
+    expect(readFileSync(intent.path, 'utf8')).toBe(contents)
+    expect(owner.environmentBlocker('default-python')).toBe('kernel_record_unreadable')
+  }
+)
+
+it.each(['owned', 'reused'] as const)(
+  'protects a proofless Windows PID reported as %s',
+  async (probe) => {
+    root = mkdtempSync(join(tmpdir(), 'proofless-notebook-'))
+    const options = { storageRoot: root, platform: 'win32' as const }
+    const previous = new KernelProcessLifecycleOwner(options)
+    const intent = previous.beginSpawn({
+      laneKey: 'old',
+      processKey: 'python:default-python',
+      kernelEpochId: 'old'
+    })
+    previous.recordSpawned(intent, { pid: 4242 })
+    const terminate = vi.fn(async () => ({ reaped: true }))
+    const owner = new KernelProcessLifecycleOwner({
+      ...options,
+      controller: { probe: async () => probe, terminate }
+    })
+    await owner.recover(target)
+    expect(terminate).not.toHaveBeenCalled()
+    expect(owner.hasReceipts()).toBe(true)
+  }
+)
+
 it('retries interrupted cleanup without losing the receipt or terminal proof', async () => {
   const { owner, receipt, publish, proof } = legacyReceipt()
   publish('never-started')
