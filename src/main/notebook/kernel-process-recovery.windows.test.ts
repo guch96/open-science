@@ -77,13 +77,20 @@ describe.runIf(process.platform === 'win32')('Windows Notebook Job recovery', ()
     const owner = new KernelProcessLifecycleOwner({ storageRoot: root })
     const current = await readWindowsJobScope()
     expect(current).toMatch(/^[0-9a-f]{64}$/)
-    const intent = owner.beginSpawn(scope, undefined, undefined, true, current)
+    const path = join(root, '.open-science-process-tree-terminated-missing.proof')
+    const proof = { path, token: 'missing', requestPath: path + '.request' }
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, token: proof.token, processState: 'termination-unknown' })
+    )
+    const intent = owner.beginSpawn(scope, undefined, proof, true, current)
     const name = intent.record.windowsJobName!
     expect(await inspectWindowsJob(name, '0'.repeat(64))).toBe('windows-job-scope-mismatch')
     expect(await inspectWindowsJob(name + ';exit', current)).toBe('windows-job-unknown')
     const receipt = owner.recordSpawned(intent, { pid: 4242 })
     await new KernelProcessLifecycleOwner({ storageRoot: root }).ensureReady()
     expect(existsSync(receipt.path)).toBe(false)
+    expect(existsSync(proof.path)).toBe(false)
   }, 30000)
 
   it('requires matching terminal proof and host exit for a missing unscoped Job', async () => {

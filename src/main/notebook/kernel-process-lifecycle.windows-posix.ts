@@ -1020,6 +1020,14 @@ class KernelProcessLifecycleOwner {
     }
   ): Promise<DeferredRecovery | undefined> {
     const original = windows?.original
+    if (!record.pid) {
+      const encodedPid = name.match(/\.active\.(\d+)\./)?.[1]
+      if (encodedPid && isPositivePid(Number(encodedPid))) record.pid = Number(encodedPid)
+    }
+    // Check membership before considering fallback evidence. A Local name from an older
+    // receipt can only establish absence together with independent proof of exit.
+    const job = windows && record.windowsJobName ? await this.controller.probe(record) : undefined
+    const legacy = !job || job === 'windows-job-unscoped' ? windows : undefined
     const settle = (): DeferredRecovery | undefined => {
       if (
         legacy &&
@@ -1034,14 +1042,6 @@ class KernelProcessLifecycleOwner {
       removeWindowsProcessTreeProof(record.windowsProcessTreeProof)
       return undefined
     }
-    if (!record.pid) {
-      const encodedPid = name.match(/\.active\.(\d+)\./)?.[1]
-      if (encodedPid && isPositivePid(Number(encodedPid))) record.pid = Number(encodedPid)
-    }
-    // Check membership before considering fallback evidence. A Local name from an older
-    // receipt can only establish absence together with independent proof of exit.
-    const job = windows && record.windowsJobName ? await this.controller.probe(record) : undefined
-    const legacy = !job || job === 'windows-job-unscoped' ? windows : undefined
     if (legacy && record.windowsBootObservation) {
       const current = await legacy.currentWindowsBoot()
       if (!isDeepStrictEqual(decodeRecord(readFileSync(path, 'utf8')), original))
