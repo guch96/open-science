@@ -27,7 +27,7 @@ import {
   readWindowsBootObservation,
   type WindowsBootObservation
 } from '../system-boot-identity'
-import { reapWindowsOwnedJob } from '../process-tree-windows'
+import { inspectWindowsJob, type WindowsJobDeferral } from './kernel-process-recovery.windows'
 import {
   createDarwinKernelRecovery,
   type DarwinRecoveryIdentity
@@ -71,6 +71,7 @@ type KernelProcessRecord = KernelProcessSpawnScope & {
   bootToken?: string
   windowsProcessTreeProof?: WindowsProcessTreeProof
   windowsJobName?: string
+  windowsJobScope?: string
   windowsBootObservation?: WindowsBootObservation
   darwinRecoveryProcesses?: DarwinRecoveryIdentity[]
 }
@@ -87,7 +88,7 @@ type KernelProcessReceipt = Readonly<{
   laneKey: string
 }>
 
-type KernelProcessProbe = 'dead' | 'owned' | 'reused' | 'unknown'
+type KernelProcessProbe = 'active' | 'dead' | 'owned' | 'reused' | 'unknown' | WindowsJobDeferral
 
 const SCOPED_RECOVERY_CACHE_MAX = 256
 
@@ -96,6 +97,8 @@ type ScopedRecoveryResult = Readonly<{
 }>
 
 type DeferredRecovery =
+  | { reason: 'active-process'; probe: 'active' }
+  | { reason: WindowsJobDeferral }
   | { reason: 'invalid-receipt' | 'receipt-changed' | 'cleanup-failed' }
   | { reason: 'unverified-process'; probe: 'unknown' | 'reused' }
   | { reason: 'termination-unconfirmed'; probe: 'owned'; reaped: false }
@@ -178,9 +181,18 @@ const recordFilePrefix = (scope: KernelProcessSpawnScope): string =>
 const hasReceiptFilePrefix = (name: string, prefix: string): boolean =>
   name.startsWith(`${prefix}.pending.`) || name.startsWith(`${prefix}.active.`)
 
-const recordMatchesFileName = (name: string, record: KernelProcessRecord): boolean =>
-  hasReceiptFilePrefix(name, recordFilePrefix(record)) ||
-  hasReceiptFilePrefix(name, legacyRecordFilePrefix(record))
+const recordMatchesFileName = (name: string, record: KernelProcessRecord): boolean => {
+  if (record.windowsJobName) {
+    const prefix = recordFilePrefix(record)
+    if (name === `${prefix}.pending.${record.receiptId}.json`) return record.pid === undefined
+    const pid = record.pid ?? Number(name.match(/\.active\.(\d+)\./)?.[1])
+    return isPositivePid(pid) && name === `${prefix}.active.${pid}.${record.receiptId}.json`
+  }
+  return (
+    hasReceiptFilePrefix(name, recordFilePrefix(record)) ||
+    hasReceiptFilePrefix(name, legacyRecordFilePrefix(record))
+  )
+}
 
 const writeRecordSync = (path: string, record: KernelProcessRecord): void => {
   const directory = dirname(path)
@@ -242,6 +254,10 @@ const decodeRecord = (contents: string): KernelProcessRecord | undefined => {
             value.receiptId
           ) ||
           value.windowsJobName !== `Local\\OpenScience.Notebook.${value.receiptId}`)) ||
+      (value.windowsJobScope !== undefined &&
+        (!value.windowsJobName ||
+          typeof value.windowsJobScope !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(value.windowsJobScope))) ||
       (value.bootToken !== undefined && !isValidBootToken(value.bootToken)) ||
       (value.windowsBootObservation !== undefined &&
         (value.platform !== 'win32' || !isWindowsBootObservation(value.windowsBootObservation)))
@@ -338,12 +354,23 @@ const createWindowsKernelRecovery = (): KernelProcessRecoveryController => {
   return {
     probe: async (record) => {
       if (record.platform !== 'win32') return 'dead'
-      // New hosts are atomically created inside this exact Job before they can activate a receipt.
-      // Its identity survives the proof publisher; a missing Job proves there are no members left.
       if (record.windowsJobName) {
-        return (await reapWindowsOwnedJob(record.windowsJobName).catch(() => false))
-          ? 'dead'
-          : 'unknown'
+        const state = await inspectWindowsJob(record.windowsJobName, record.windowsJobScope)
+        // Older Local names cannot prove absence across sessions. The supervisor's terminal
+        // proof covers the workload only, so also require the outer host to have exited.
+        if (
+          state === 'windows-job-unscoped' &&
+          record.pid &&
+          record.windowsProcessTreeProof &&
+          proofFileConfirmsWindowsProcessTreeReaped(record.windowsProcessTreeProof)
+        ) {
+          try {
+            if (windowsProcessStartTicks(record.pid) === undefined) return 'dead'
+          } catch {
+            return 'windows-job-unknown'
+          }
+        }
+        return state
       }
       const { pid, windowsProcessTreeProof: proof } = record
       if (!pid || !proof) return 'unknown'
@@ -450,6 +477,7 @@ class KernelProcessLifecycleOwner {
   private readonly onRecoveryDeferred: KernelProcessLifecycleOwnerOptions['onRecoveryDeferred']
   private readonly reportedDeferredRecoveries = new Map<string, DeferredRecovery['reason']>()
   private readonly pendingReceiptIds = new Set<string>()
+  private readonly jobRecoveries = new Map<string, Promise<DeferredRecovery | undefined>>()
   private recovery: Promise<void> | undefined
   private scopedRecoveryTail: Promise<void> = Promise.resolve()
   private readonly scopedRecoveries = new Map<string, Promise<void>>()
@@ -636,7 +664,8 @@ class KernelProcessLifecycleOwner {
     scope: KernelProcessSpawnScope,
     ownerToken = this.createOwnerToken(),
     windowsProcessTreeProof?: WindowsProcessTreeProof,
-    ownWindowsJob = false
+    ownWindowsJob = false,
+    windowsJobScope?: string
   ): KernelProcessSpawnIntent {
     this.invalidateLaneRecovery(scope.laneKey)
     const prefix = recordFilePrefix(scope)
@@ -677,7 +706,7 @@ class KernelProcessLifecycleOwner {
       ...(bootToken ? { bootToken } : {}),
       ...(windowsProcessTreeProof ? { windowsProcessTreeProof } : {}),
       ...(ownWindowsJob && this.platform === 'win32'
-        ? { windowsJobName: `Local\\OpenScience.Notebook.${receiptId}` }
+        ? { windowsJobName: `Local\\OpenScience.Notebook.${receiptId}`, windowsJobScope }
         : {}),
       ...scope
     }
@@ -876,7 +905,9 @@ class KernelProcessLifecycleOwner {
       }
 
       try {
-        const outcome = await this.recoverActiveReceipt(name, path, record, currentWindowsBoot)
+        const outcome = await (record.windowsJobName && this.platform === 'win32'
+          ? this.recoverWindowsJob(name, path, record, currentWindowsBoot)
+          : this.recoverActiveReceipt(name, path, record, currentWindowsBoot))
         if (outcome) defer(name, outcome, record)
         else this.reportedDeferredRecoveries.delete(name)
       } catch (error) {
@@ -916,14 +947,32 @@ class KernelProcessLifecycleOwner {
     })
   }
 
+  private recoverWindowsJob(
+    name: string,
+    path: string,
+    record: KernelProcessRecord,
+    currentWindowsBoot: typeof readWindowsBootObservation
+  ): Promise<DeferredRecovery | undefined> {
+    const key = JSON.stringify(record)
+    const pending = this.jobRecoveries.get(key)
+    if (pending) return pending
+    const recovery = this.recoverActiveReceipt(name, path, record, currentWindowsBoot).finally(() =>
+      this.jobRecoveries.delete(key)
+    )
+    this.jobRecoveries.set(key, recovery)
+    return recovery
+  }
+
   private async recoverActiveReceipt(
     name: string,
     path: string,
     record: KernelProcessRecord,
     currentWindowsBoot: typeof readWindowsBootObservation
   ): Promise<DeferredRecovery | undefined> {
+    const jobSnapshot = record.windowsJobName ? JSON.stringify(record) : undefined
     const settle = (): DeferredRecovery | undefined => {
-      if (!this.removeIfOwned(path, record.receiptId)) return { reason: 'receipt-changed' }
+      if (!this.removeIfOwned(path, record.receiptId, jobSnapshot))
+        return { reason: 'receipt-changed' }
       removeWindowsProcessTreeProof(record.windowsProcessTreeProof)
       return undefined
     }
@@ -962,16 +1011,30 @@ class KernelProcessLifecycleOwner {
     ) {
       return settle()
     }
+    if (probe === 'active') return { reason: 'active-process', probe }
     if (probe === 'owned') {
       const result = await (this.platform === 'darwin'
         ? this.controller.terminate(record, checkpoint)
         : this.controller.terminate(record))
       if (result.reaped) return settle()
     }
+    if (probe === 'windows-job-unscoped') {
+      const current = await currentWindowsBoot()
+      const prior = record.windowsBootObservation
+      if (
+        prior &&
+        current?.hostHash === prior.hostHash &&
+        hasSystemRestarted(prior.bootIdentity, current.bootIdentity)
+      ) {
+        return settle()
+      }
+      if (current && !prior) this.checkpointWindowsBoot(path, record, current, jobSnapshot)
+    }
     if (legacyWindows && !record.windowsBootObservation) {
       const current = await currentWindowsBoot()
       if (current) this.checkpointWindowsBoot(path, record, current)
     }
+    if (probe !== 'owned' && probe !== 'unknown' && probe !== 'reused') return { reason: probe }
     return probe === 'owned'
       ? { reason: 'termination-unconfirmed', probe, reaped: false }
       : { reason: 'unverified-process', probe }
@@ -980,7 +1043,8 @@ class KernelProcessLifecycleOwner {
   private checkpointWindowsBoot(
     path: string,
     record: KernelProcessRecord,
-    observation: WindowsBootObservation
+    observation: WindowsBootObservation,
+    jobSnapshot?: string
   ): void {
     // A concurrent scan can settle or update the receipt while the OS query is in flight.
     // Preserve the first observation and never recreate a removed record.
@@ -989,7 +1053,7 @@ class KernelProcessLifecycleOwner {
       if (
         latest?.receiptId === record.receiptId &&
         latest.ownerToken === record.ownerToken &&
-        !latest.windowsJobName &&
+        (jobSnapshot ? JSON.stringify(latest) === jobSnapshot : !latest.windowsJobName) &&
         !latest.windowsBootObservation
       ) {
         writeRecordSync(path, { ...latest, windowsBootObservation: observation })
@@ -999,10 +1063,11 @@ class KernelProcessLifecycleOwner {
     }
   }
 
-  private removeIfOwned(path: string, receiptId: string): boolean {
+  private removeIfOwned(path: string, receiptId: string, jobSnapshot?: string): boolean {
     try {
       const current = decodeRecord(readFileSync(path, 'utf8'))
       if (current?.receiptId !== receiptId) return false
+      if (jobSnapshot && JSON.stringify(current) !== jobSnapshot) return false
       const hostPid = current.pid ?? Number(basename(path).match(/\.active\.(\d+)\./)?.[1])
       if (isPositivePid(hostPid)) {
         // A stopped host may have been interrupted before renaming its updated receipt.

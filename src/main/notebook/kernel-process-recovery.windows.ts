@@ -1,0 +1,119 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { win32 } from 'node:path'
+import { promisify } from 'node:util'
+
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
+
+const scopeScript = `$ErrorActionPreference = 'Stop'
+$machine = (Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography').MachineGuid
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+"$machine|$user|$session"`
+
+// JOB_OBJECT_QUERY only. A live owner retains exclusive responsibility for termination.
+const inspectScript = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class NotebookJob {
+ [StructLayout(LayoutKind.Sequential)]
+ struct Accounting {
+  public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+  public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+ }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+ static extern IntPtr OpenJobObject(uint access, bool inherit, string name);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ static extern bool QueryInformationJobObject(IntPtr job, int type, out Accounting data, int size, out int returned);
+ [DllImport("kernel32.dll")]
+ static extern bool CloseHandle(IntPtr handle);
+ public static string Inspect(string name) {
+  IntPtr job = OpenJobObject(4, false, name);
+  if (job == IntPtr.Zero) {
+   int error = Marshal.GetLastWin32Error();
+   return error == 2 ? "missing" : error == 5 ? "access-denied" : "unknown";
+  }
+  try {
+   Accounting data;
+   int size = Marshal.SizeOf(typeof(Accounting)), returned;
+   if (!QueryInformationJobObject(job, 1, out data, size, out returned))
+    return Marshal.GetLastWin32Error() == 5 ? "access-denied" : "unknown";
+   if (returned != size) return "unknown";
+   return data.ActiveProcesses == 0 ? "empty" : "active";
+  } finally { CloseHandle(job); }
+ }
+}
+'@
+[NotebookJob]::Inspect($env:OPEN_SCIENCE_NOTEBOOK_JOB)`
+
+async function query(script: string, name?: string): Promise<string | undefined> {
+  const executable = resolveWindowsPowerShellExecutable()
+  if (process.platform !== 'win32' || !win32.isAbsolute(executable)) return
+  try {
+    const { stdout } = await promisify(execFile)(
+      executable,
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      {
+        env: { ...process.env, OPEN_SCIENCE_NOTEBOOK_JOB: name },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: name ? 12_000 : 2_000,
+        maxBuffer: 4096
+      }
+    )
+    return stdout.trim()
+  } catch {
+    return undefined
+  }
+}
+
+let scopeRead: Promise<string | undefined> | undefined
+
+export function readWindowsJobScope(): Promise<string | undefined> {
+  return (scopeRead ??= query(scopeScript).then((scope) => {
+    if (
+      scope &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\|S-1-(?:\d+-)+\d+\|\d+$/i.test(scope) &&
+      !scope.startsWith('00000000-0000-0000-0000-000000000000|')
+    ) {
+      return createHash('sha256').update(scope.toLowerCase()).digest('hex')
+    }
+    scopeRead = undefined
+    return undefined
+  }))
+}
+
+export type WindowsJobDeferral =
+  | 'windows-job-access-denied'
+  | 'windows-job-unscoped'
+  | 'windows-job-scope-mismatch'
+  | 'windows-job-unknown'
+
+export async function inspectWindowsJob(
+  name: string,
+  recordedScope?: string
+): Promise<'active' | 'dead' | WindowsJobDeferral> {
+  if (
+    !/^Local\\OpenScience\.Notebook\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      name
+    )
+  )
+    return 'windows-job-unknown'
+  if (recordedScope !== undefined) {
+    const current = await readWindowsJobScope()
+    if (!current) return 'windows-job-unknown'
+    if (current !== recordedScope) return 'windows-job-scope-mismatch'
+  }
+  switch (await query(inspectScript, name)) {
+    case 'missing':
+    case 'empty':
+      return recordedScope ? 'dead' : 'windows-job-unscoped'
+    case 'active':
+      return 'active'
+    case 'access-denied':
+      return 'windows-job-access-denied'
+    default:
+      return 'windows-job-unknown'
+  }
+}
