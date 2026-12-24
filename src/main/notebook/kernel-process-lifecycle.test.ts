@@ -197,9 +197,10 @@ describe('KernelProcessLifecycleOwner', () => {
 
   it('reaps a verified stale owner before opening process admission', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-owner-'))
+    const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
     const first = new KernelProcessLifecycleOwner({
       storageRoot: root,
-      platform: 'linux',
+      platform,
       ownerInstanceId: 'owner-a',
       controller: {
         probe: vi.fn(async () => 'owned' as const),
@@ -222,7 +223,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const terminate = vi.fn(async () => ({ reaped: true }))
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
-      platform: 'linux',
+      platform,
       ownerInstanceId: 'owner-b',
       controller: { probe: vi.fn(async () => 'owned' as const), terminate }
     })
@@ -236,7 +237,7 @@ describe('KernelProcessLifecycleOwner', () => {
         processKey: 'python:default-python',
         pid: 4242
       }),
-      ...(process.platform === 'darwin' ? [expect.any(Function)] : [])
+      ...(platform === 'darwin' ? [expect.any(Function)] : [])
     )
     expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toEqual([])
   })
